@@ -33,7 +33,7 @@ jobs:
 
   ios-tests:
     name: iOS / 编译 + 单测（验证 Apple-only 代码）
-    runs-on: macos-13
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: XcodeGen
@@ -65,7 +65,7 @@ jobs:
   # 否则永远分不清是框架编不过还是壳编不过。
   unsigned-ipa:
     name: iOS / 未签名 IPA
-    runs-on: macos-13
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: XcodeGen
