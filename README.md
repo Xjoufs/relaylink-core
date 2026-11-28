@@ -126,13 +126,28 @@ macOS 不是一整块必需品，拆成四件事，只有一件真的绕不过�
 
 | 要做的事 | 没有 Mac 的路子 | 能到什么程度 |
 |---|---|---|
-| 编译、跑单测、跑端到端 | Docker `swift:6.0`（Linux） | 已完成，32 个单测 + 模拟器全绿 |
-| 编译 `Security` / `CoreAccessories` 分支 | GitHub Actions 的 `macos-14` runner 当编译器 | 能证明 iOS 侧零编译错误，跑不了真机行为 |
+| 编译、跑单测、跑端到端 | Docker `swift:6.0`（Linux） | 已完成，35 个单测 + 模拟器全绿 |
+| 编译 `Security` / `CoreAccessories` 分支 | GitHub Actions 的 `macos-15` runner 当编译器 | 已实测：iOS 侧零编译错误 + 35 个单测在模拟器上通过；真机行为仍测不到 |
 | 安装到 iPhone | CI 出未签名 IPA → Windows 上用 Sideloadly / AltStore 重签 | 可以装，免费证书 7 天有效 |
 | MFi 凭据、`CoreAccessories` 真实行为 | 绕不过 | 需要真机 + Apple MFi 会员资质 |
 
 流水线在 `.github/workflows/apple.yml`，三个 job 各管一件：`linux-spm`、`ios-tests`、`unsigned-ipa`。
 artifact 下载慢就把链接套一层 `ghproxy` 类的国内加速前缀。
+
+### 实测记录（2026-11-28，run #46111257612）
+
+| 项 | 结果 |
+|---|---|
+| `linux-spm` | ✅ 67s，`swift test` 35 passed，`relaylink-sim` == 全部通过 ==，`shimcheck: ok` |
+| `ios-tests` | ✅ 模拟器上 35 tests / 0 failures，`** TEST SUCCEEDED **` |
+| `unsigned-ipa` | ✅ 21s，产出 `RelayLink-unsigned.ipa` 137 KB |
+| IPA 结构 | `Payload/RelayLinkApp.app` + 内嵌 `Frameworks/RelayLink.framework`，5 个文件 |
+| 架构 | 主二进制与 framework 均 `0xfeedfacf` / `cputype 0x100000c` = arm64 |
+| 部署目标 | `MinimumOSVersion 17.0`，`DTSDKName iphoneos18.5` |
+| 签名 | 无 `_CodeSignature`、无 `embedded.mobileprovision` —— 干净未签名，装机前必须重签 |
+
+runner 标签的坑：`macos-13` / `macos-14` 镜像已退役，写了也只会排队到超时后被取消（`cancelled`，`runner=` 为空）。
+`macos-15` 是当前可用标签。别把"排不到机器"误读成"代码编不过"——判据是 `runner_name` 是否为空。
 
 两个坑：
 
