@@ -1,0 +1,11 @@
+# 全仓统一 LF：CI 在 Linux 容器里跑 `sh Tools/shimcheck.sh`，
+# CRLF 会让 shebang 变成 "sh\r" 直接失败。
+* text=auto eol=lf
+
+*.sh    text eol=lf
+*.py    text eol=lf
+*.swift text eol=lf
+*.yml   text eol=lf
+*.h     text eol=lf
+*.m     text eol=lf
+*.md    text eol=lf
