@@ -1,0 +1,208 @@
+import Foundation
+
+#if canImport(ObjectiveC) && canImport(RelayShim)
+import ObjectiveC
+import RelayShim
+
+// MARK: - 平台绑定
+//
+// CoreAccessories 没有公开头文件。这里不"照着某个项目抄一遍调用顺序"，
+// 而是把依赖的调用形态写成契约表：加载时一次性校验，对不上就失败。
+// 调用点不做任何签名猜测。
+
+public enum BridgeError: Error, Equatable {
+    case frameworkUnavailable(String)
+    case classUnavailable(String)
+    case selectorUnavailable(String)
+    case contractViolated(selector: String, expected: String, actual: String)
+    case invocationFailed(String)
+}
+
+// MARK: 类型编码
+
+public enum ObjCTypeEncoding {
+
+    /// 把 `method_getTypeEncoding` 的字符串切成类型记号，丢弃偏移量与修饰符。
+    public static func tokens(_ encoding: String) -> [String] {
+        var tokens: [String] = []
+        var index = encoding.startIndex
+        while index < encoding.endIndex {
+            let character = encoding[index]
+            switch character {
+            case "0"..."9":
+                index = encoding.index(after: index)
+            case "r", "n", "N", "o", "O", "R", "V", "A":
+                index = encoding.index(after: index)      // 修饰符
+            case "{", "(", "[":
+                var depth = 0
+                while index < encoding.endIndex {
+                    let inner = encoding[index]
+                    if inner == "{" || inner == "(" || inner == "[" { depth += 1 }
+                    if inner == "}" || inner == ")" || inner == "]" { depth -= 1 }
+                    index = encoding.index(after: index)
+                    if depth == 0 { break }
+                }
+                tokens.append(String(character))
+            case "^":
+                let next = encoding.index(after: index)
+                if next < encoding.endIndex {
+                    tokens.append("^" + String(encoding[next]))
+                    index = encoding.index(after: next)
+                } else {
+                    index = next
+                }
+            default:
+                tokens.append(String(character))
+                index = encoding.index(after: index)
+            }
+        }
+        return tokens
+    }
+}
+
+public struct SymbolContract: Sendable, Equatable {
+    public let selector: String
+    public let returns: String
+    public let arguments: [String]
+    /// `sharedClient` 是类方法，其余都是实例方法。查错表会导致加载期误判。
+    public let isClassMethod: Bool
+
+    public init(_ selector: String, returns: String, arguments: [String] = [], isClassMethod: Bool = false) {
+        self.selector = selector
+        self.returns = returns
+        self.arguments = arguments
+        self.isClassMethod = isClassMethod
+    }
+
+    /// 完整期望记号：返回值 + self + _cmd + 实参。
+    var expectedTokens: [String] { [returns, "@", ":"] + arguments }
+}
+
+// MARK: 校验
+
+public enum ContractValidator {
+
+    /// 同一类目内的等价写法：`B`/`c` 都算布尔，`I`/`Q`/`i`/`q` 都算整数。
+    static func family(_ token: String) -> String {
+        switch token {
+        case "B", "c": return "bool"
+        case "I", "Q", "i", "q", "s", "S": return "integer"
+        case "f", "d": return "float"
+        case "@": return "object"
+        case ":": return "selector"
+        case "v": return "void"
+        case "*": return "cstring"
+        default: return token
+        }
+    }
+
+    public static func verify(_ contract: SymbolContract, on cls: AnyClass) throws {
+        let selector = NSSelectorFromString(contract.selector)
+        let method = contract.isClassMethod
+            ? class_getClassMethod(cls, selector)
+            : class_getInstanceMethod(cls, selector)
+        guard let method else {
+            throw BridgeError.selectorUnavailable(contract.selector)
+        }
+        guard let raw = method_getTypeEncoding(method) else {
+            throw BridgeError.selectorUnavailable(contract.selector)
+        }
+        let actual = ObjCTypeEncoding.tokens(String(cString: raw))
+        let expected = contract.expectedTokens
+
+        guard actual.count == expected.count,
+              zip(actual, expected).allSatisfy({ family($0) == family($1) })
+        else {
+            throw BridgeError.contractViolated(
+                selector: contract.selector,
+                expected: expected.joined(),
+                actual: actual.joined()
+            )
+        }
+    }
+}
+
+// MARK: 虚拟配件
+
+public final class VirtualAccessory {
+
+    /// 依赖的全部调用形态。缺失任何一条即视为平台不兼容。
+    public static let contracts: [SymbolContract] = [
+        SymbolContract("sharedClient", returns: "@", isClassMethod: true),
+        SymbolContract("createConnectionWithType:andIdentifier:", returns: "@", arguments: ["I", "@"]),
+        SymbolContract("createEndpointWithTransportType:andProtocol:andIdentifier:forConnection:", returns: "@",
+                       arguments: ["I", "I", "@", "@"]),
+        SymbolContract("processIncomingData:forEndpointWithUUID:", returns: "v", arguments: ["@", "@"]),
+        SymbolContract("destroyEndpointWithUUID:", returns: "v", arguments: ["@"]),
+        SymbolContract("destroyConnectionWithUUID:", returns: "v", arguments: ["@"])
+    ]
+
+    private let client: NSObject
+    public let connectionIdentifier: String
+    public private(set) var endpointIdentifier: String?
+    private let contract: VirtualTransportContract
+
+    public init(
+        frameworkPath: String = "/System/Library/PrivateFrameworks/CoreAccessories.framework/CoreAccessories",
+        contract: VirtualTransportContract = .observed
+    ) throws {
+        guard let handle = dlopen(frameworkPath, RTLD_NOW) else {
+            let reason = dlerror().map { String(cString: $0) } ?? "unknown"
+            throw BridgeError.frameworkUnavailable(reason)
+        }
+        guard let symbol = dlsym(handle, "ACCTransportClient") else {
+            throw BridgeError.classUnavailable("ACCTransportClient")
+        }
+        let className = String(cString: symbol.assumingMemoryBound(to: CChar.self))
+        guard let cls = RLXClassNamed(className) else {
+            throw BridgeError.classUnavailable(className)
+        }
+        try Self.contracts.forEach { try ContractValidator.verify($0, on: cls) }
+
+        guard let shared = RLXSharedClient(cls) as? NSObject else {
+            throw BridgeError.invocationFailed("sharedClient")
+        }
+        self.client = shared
+        self.contract = contract
+
+        let identifier = UUID().uuidString
+        guard RLXCreateConnection(shared,
+                                  UInt32(contract.connectionType),
+                                  identifier as NSString) != nil
+        else {
+            throw BridgeError.invocationFailed("createConnection")
+        }
+        self.connectionIdentifier = identifier
+    }
+
+    public func attachEndpoint() throws -> String {
+        let identifier = UUID().uuidString
+        guard RLXCreateEndpoint(client,
+                                UInt32(contract.transportType),
+                                UInt32(contract.protocolIdentifier),
+                                identifier as NSString,
+                                connectionIdentifier as NSString) != nil
+        else {
+            throw BridgeError.invocationFailed("createEndpoint")
+        }
+        endpointIdentifier = identifier
+        return identifier
+    }
+
+    /// 把字节"从宿主侧"喂给配件端点。对端就是这条通道的读端。
+    public func deliver(_ bytes: [UInt8]) throws {
+        guard let endpointIdentifier else { throw BridgeError.invocationFailed("endpoint missing") }
+        guard RLXProcessIncomingData(client, Data(bytes) as NSData, endpointIdentifier as NSString) else {
+            throw BridgeError.invocationFailed("processIncomingData")
+        }
+    }
+
+    public func detach() {
+        if let endpointIdentifier {
+            RLXDestroyEndpoint(client, endpointIdentifier as NSString)
+        }
+        RLXDestroyConnection(client, connectionIdentifier as NSString)
+    }
+}
+
+#endif

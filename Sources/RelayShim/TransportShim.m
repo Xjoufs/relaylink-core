@@ -1,0 +1,64 @@
+#import "TransportShim.h"
+
+#import <objc/message.h>
+#import <objc/runtime.h>
+
+// cast 到具体函数指针再调用，而不是直接 objc_msgSend(...)：
+// 后者在 ARC 下对返回类型推断不可靠，且变参调用会走错 ABI。
+
+typedef id _Nullable (*RLXZeroArg)(id, SEL);
+typedef id _Nullable (*RLXTwoArg)(id, SEL, unsigned int, NSString *);
+typedef id _Nullable (*RLXFourArg)(id, SEL, unsigned int, unsigned int, NSString *, NSString *);
+typedef BOOL (*RLXBoolTwoArg)(id, SEL, NSData *, NSString *);
+typedef void (*RLXVoidOneArg)(id, SEL, NSString *);
+
+Class _Nullable RLXClassNamed(NSString *className) {
+    return NSClassFromString(className);
+}
+
+id _Nullable RLXSharedClient(Class cls) {
+    if (cls == Nil) { return nil; }
+    SEL selector = NSSelectorFromString(@"sharedClient");
+    if (![(id)cls respondsToSelector:selector]) { return nil; }
+    return ((RLXZeroArg)(void (*)(void))objc_msgSend)((id)cls, selector);
+}
+
+id _Nullable RLXCreateConnection(id client, unsigned int transportType, NSString *identifier) {
+    SEL selector = NSSelectorFromString(@"createConnectionWithType:andIdentifier:");
+    if (![client respondsToSelector:selector]) { return nil; }
+    return ((RLXTwoArg)(void (*)(void))objc_msgSend)(client, selector, transportType, identifier);
+}
+
+id _Nullable RLXCreateEndpoint(id client,
+                               unsigned int transportType,
+                               unsigned int protocolIdentifier,
+                               NSString *identifier,
+                               NSString *connectionIdentifier) {
+    SEL selector = NSSelectorFromString(@"createEndpointWithTransportType:andProtocol:andIdentifier:forConnection:");
+    if (![client respondsToSelector:selector]) { return nil; }
+    return ((RLXFourArg)(void (*)(void))objc_msgSend)(client,
+                                                      selector,
+                                                      transportType,
+                                                      protocolIdentifier,
+                                                      identifier,
+                                                      connectionIdentifier);
+}
+
+BOOL RLXProcessIncomingData(id client, NSData *data, NSString *endpointIdentifier) {
+    SEL selector = NSSelectorFromString(@"processIncomingData:forEndpointWithUUID:");
+    if (![client respondsToSelector:selector]) { return NO; }
+    ((RLXBoolTwoArg)(void (*)(void))objc_msgSend)(client, selector, data, endpointIdentifier);
+    return YES;
+}
+
+void RLXDestroyEndpoint(id client, NSString *endpointIdentifier) {
+    SEL selector = NSSelectorFromString(@"destroyEndpointWithUUID:");
+    if (![client respondsToSelector:selector]) { return; }
+    ((RLXVoidOneArg)(void (*)(void))objc_msgSend)(client, selector, endpointIdentifier);
+}
+
+void RLXDestroyConnection(id client, NSString *connectionIdentifier) {
+    SEL selector = NSSelectorFromString(@"destroyConnectionWithUUID:");
+    if (![client respondsToSelector:selector]) { return; }
+    ((RLXVoidOneArg)(void (*)(void))objc_msgSend)(client, selector, connectionIdentifier);
+}

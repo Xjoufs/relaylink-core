@@ -1,0 +1,94 @@
+name: RelayLink
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    SWIFT_STRICT_CONCURRENCY: complete
+    CLANG_ENABLE_MODULES: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+targets:
+  RelayShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Sources/RelayShim
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.relayshim
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        DEFINES_MODULE: YES
+        # 静态 framework：链接进 RelayLink，不需要在 App 里额外 embed，
+        # 也就不会出现 "framework not embedded" 的运行时告警。
+        MACH_O_TYPE: staticlib
+
+  RelayLink:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Sources/RelayLink
+    dependencies:
+      - target: RelayShim
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.relaylink
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        DEFINES_MODULE: YES
+
+  RelayLinkApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/RelayLinkApp
+    dependencies:
+      - target: RelayLink
+    info:
+      path: Sources/RelayLinkApp/Info.plist
+      properties:
+        CFBundleDisplayName: RelayLink
+        UIBackgroundModes:
+          - location
+          - audio
+        NSLocationWhenInUseUsageDescription: 用于对比注入的定位流与系统真实定位。
+        UILaunchScreen: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.relaylink.app
+        TARGETED_DEVICE_FAMILY: "1"
+
+  RelayLinkTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/RelayLinkTests
+    dependencies:
+      - target: RelayLink
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.relaylink.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  RelayLink:
+    build:
+      targets:
+        RelayLink: all
+        RelayLinkTests: [test]
+    test:
+      targets:
+        - RelayLinkTests
+
+  RelayLinkApp:
+    build:
+      targets:
+        RelayLinkApp: all
+    run:
+      config: Debug

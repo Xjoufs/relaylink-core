@@ -1,0 +1,105 @@
+name: apple
+
+# 三件事各用一台机器：
+#   linux-spm  : 在这台 Windows 上已经能复现，CI 里只是把它固化（顺带跑 ObjC 适配层的语法检查）
+#   ios-tests  : 用免费的 macOS runner 当"编译器"，验证 Security / CoreAccessories 那部分能不能过
+#   unsigned-ipa: 出未签名 IPA，产物在 Windows 上用 ghproxy 拉下来，交给 Sideloadly 重签装机
+#
+# 免费额度：公共仓库不限分钟；私有仓库每月 2000 分钟，macOS 按 10 倍计。
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux-spm:
+    name: Linux / SPM
+    runs-on: ubuntu-latest
+    container: swift:6.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: swift build
+      - name: Unit tests
+        run: swift test
+      - name: End-to-end simulator
+        run: swift run relaylink-sim
+      # 容器里没有 docker，脚本会自动退回直接调 clang。
+      - name: ObjC shim syntax check
+        run: sh Tools/shimcheck.sh
+
+  ios-tests:
+    name: iOS / 编译 + 单测（验证 Apple-only 代码）
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: XcodeGen
+        run: brew install xcodegen && xcodegen generate
+      # 机型名随 Xcode 版本变（iPhone 15 / 16 / SE…），先探再选，避免把
+      # "镜像里没有这个模拟器"误读成"代码编不过"。
+      - name: Pick an available simulator
+        id: sim
+        run: |
+          xcrun simctl list devices available | head -20
+          for name in "iPhone 16" "iPhone 15" "iPhone 14" "iPhone SE (3rd generation)"; do
+            if xcrun simctl list devices available | grep -q "$name ("; then
+              echo "destination=platform=iOS Simulator,name=$name" >> "$GITHUB_OUTPUT"
+              echo "picked: $name"
+              exit 0
+            fi
+          done
+          echo "没有找到任何 iPhone 模拟器" >&2
+          exit 1
+      - name: xcodebuild test
+        run: |
+          xcodebuild test \
+            -project RelayLink.xcodeproj \
+            -scheme RelayLink \
+            -destination '${{ steps.sim.outputs.destination }}' \
+            CODE_SIGNING_ALLOWED=NO
+
+  # 不挂 needs: ios-tests —— 单测挂了也要能看到 App 壳自己的编译日志，
+  # 否则永远分不清是框架编不过还是壳编不过。
+  unsigned-ipa:
+    name: iOS / 未签名 IPA
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: XcodeGen
+        run: brew install xcodegen && xcodegen generate
+      - name: Probe SDKs
+        continue-on-error: true
+        run: |
+          xcodebuild -project RelayLink.xcodeproj -showdestinations -scheme RelayLinkApp | head -40 || true
+          xcodebuild -showsdks | grep -iE 'iphoneos|simulator'
+      - name: Build unsigned .app
+        run: |
+          xcodebuild build \
+            -project RelayLink.xcodeproj \
+            -scheme RelayLinkApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS=""
+      - name: Package Payload
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/RelayLinkApp.app out/Payload/
+          cd out && zip -qry RelayLink-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RelayLink-unsigned-ipa
+          path: out/RelayLink-unsigned.ipa
+          if-no-files-found: error
+      # 编译失败时也把 .app 所在目录的日志捞出来，省一轮猜。
+      - name: Upload build products on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RelayLink-build-logs
+          path: |
+            build/Logs
+            build/Build/Products
+          if-no-files-found: ignore

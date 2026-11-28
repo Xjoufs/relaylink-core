@@ -1,0 +1,18 @@
+# 凭据永不入库
+*.p7b
+*.pk8
+*.p12
+*.cer
+*.pem
+*.key
+
+# 抓包可能含身份信息，单独保管
+captures/
+
+# 构建产物
+build/
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+
+.DS_Store
