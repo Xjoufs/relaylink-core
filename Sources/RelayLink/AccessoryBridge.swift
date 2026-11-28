@@ -168,7 +168,7 @@ public final class VirtualAccessory {
         let identifier = UUID().uuidString
         guard RLXCreateConnection(shared,
                                   UInt32(contract.connectionType),
-                                  identifier as NSString) != nil
+                                  identifier) != nil
         else {
             throw BridgeError.invocationFailed("createConnection")
         }
@@ -180,8 +180,8 @@ public final class VirtualAccessory {
         guard RLXCreateEndpoint(client,
                                 UInt32(contract.transportType),
                                 UInt32(contract.protocolIdentifier),
-                                identifier as NSString,
-                                connectionIdentifier as NSString) != nil
+                                identifier,
+                                connectionIdentifier) != nil
         else {
             throw BridgeError.invocationFailed("createEndpoint")
         }
@@ -192,16 +192,16 @@ public final class VirtualAccessory {
     /// 把字节"从宿主侧"喂给配件端点。对端就是这条通道的读端。
     public func deliver(_ bytes: [UInt8]) throws {
         guard let endpointIdentifier else { throw BridgeError.invocationFailed("endpoint missing") }
-        guard RLXProcessIncomingData(client, Data(bytes) as NSData, endpointIdentifier as NSString) else {
+        guard RLXProcessIncomingData(client, Data(bytes), endpointIdentifier) else {
             throw BridgeError.invocationFailed("processIncomingData")
         }
     }
 
     public func detach() {
         if let endpointIdentifier {
-            RLXDestroyEndpoint(client, endpointIdentifier as NSString)
+            RLXDestroyEndpoint(client, endpointIdentifier)
         }
-        RLXDestroyConnection(client, connectionIdentifier as NSString)
+        RLXDestroyConnection(client, connectionIdentifier)
     }
 }
 
