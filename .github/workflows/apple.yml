@@ -5,7 +5,10 @@ name: apple
 #   ios-tests  : 用免费的 macOS runner 当"编译器"，验证 Security / CoreAccessories 那部分能不能过
 #   unsigned-ipa: 出未签名 IPA，产物在 Windows 上用 ghproxy 拉下来，交给 Sideloadly 重签装机
 #
-# 免费额度：公共仓库不限分钟；私有仓库每月 2000 分钟，macOS 按 10 倍计。
+# 标签选 macos-13：macos-14 / macos-15 在这个账号的私有仓库上会被解析成
+# macos-14-arm64-us-default 这类 larger runner，直接报 "not supported"。
+#
+# 免费额度：私有仓库每月 2000 分钟，macOS 按 10 倍计。
 on:
   push:
   pull_request:
@@ -30,7 +33,7 @@ jobs:
 
   ios-tests:
     name: iOS / 编译 + 单测（验证 Apple-only 代码）
-    runs-on: macos-14
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v4
       - name: XcodeGen
@@ -62,7 +65,7 @@ jobs:
   # 否则永远分不清是框架编不过还是壳编不过。
   unsigned-ipa:
     name: iOS / 未签名 IPA
-    runs-on: macos-14
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v4
       - name: XcodeGen
@@ -93,8 +96,8 @@ jobs:
           name: RelayLink-unsigned-ipa
           path: out/RelayLink-unsigned.ipa
           if-no-files-found: error
-      # 编译失败时也把 .app 所在目录的日志捞出来，省一轮猜。
-      - name: Upload build products on failure
+      # 编译失败时也把日志捞出来，省一轮猜。
+      - name: Upload build logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
