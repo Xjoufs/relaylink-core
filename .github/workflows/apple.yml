@@ -5,8 +5,7 @@ name: apple
 #   ios-tests  : 用免费的 macOS runner 当"编译器"，验证 Security / CoreAccessories 那部分能不能过
 #   unsigned-ipa: 出未签名 IPA，产物在 Windows 上用 ghproxy 拉下来，交给 Sideloadly 重签装机
 #
-# 标签选 macos-13：macos-14 / macos-15 在这个账号的私有仓库上会被解析成
-# macos-14-arm64-us-default 这类 larger runner，直接报 "not supported"。
+# 标签选 macos-15：macos-13（2025-12-04）与 macos-14（2026-11-02）均已下线。
 #
 # 免费额度：私有仓库每月 2000 分钟，macOS 按 10 倍计。
 on:
