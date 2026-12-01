@@ -15,4 +15,11 @@ DerivedData/
 *.xcodeproj
 *.xcworkspace
 
+# 运行期产物：IPA、渲染图、日志、扫描报告
+out/
+
+# Python 缓存
+__pycache__/
+*.pyc
+
 .DS_Store
