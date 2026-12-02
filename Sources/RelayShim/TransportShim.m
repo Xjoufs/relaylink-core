@@ -190,7 +190,16 @@ id _Nullable RLXCreateEndpointPublishing(id client,
 NSArray<NSString *> * _Nullable RLXEndpointUUIDs(id client, NSString *connectionUUID) {
     SEL selector = NSSelectorFromString(@"endpointUUIDsForConnectionWithUUID:");
     if (![client respondsToSelector:selector]) { return nil; }
-    return ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
+    id value = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
+    if (value == nil) { return nil; }
+    // 实测这里回的是 NSSet 而不是 NSArray：直接按 NSArray 桥接会在 objectAtIndex: 上崩掉。
+    if ([value isKindOfClass:[NSSet class]]) {
+        return (NSArray<NSString *> *)[(NSSet *)value allObjects];
+    }
+    if ([value isKindOfClass:[NSArray class]]) {
+        return (NSArray<NSString *> *)value;
+    }
+    return nil;
 }
 BOOL RLXSendOutgoingData(id client, NSData *data, NSString *endpointUUID, NSString *connectionUUID) {
     SEL selector = NSSelectorFromString(@"sendOutgoingData:forEndpointWithUUID:connectionUUID:withReply:");
