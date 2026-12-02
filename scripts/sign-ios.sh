@@ -194,11 +194,13 @@ want = os.environ["APPLE_TEAM_ID"] + "." + os.environ["IOS_BUNDLE_ID"]
 if ent.get("application-identifier") != want:
     raise SystemExit("ERROR: application-identifier=%r 期望 %r"
                      % (ent.get("application-identifier"), want))
-# 主线代码必须由同一张分发证书签，不能是临时签名
+# 主线代码必须由同一张分发证书签，不能是临时签名。
+# 注意：中间 CA 那行是 "Authority=Apple Worldwide Developer Relations ..."，**没有冒号**，
+# 所以不能按 ':' 切分（会 IndexError）。
 out = subprocess.run(["codesign", "-dvv", str(app)], capture_output=True, text=True).stderr
-auth = [l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("Authority=")]
+auth = [l[len("Authority="):].strip() for l in out.splitlines() if l.startswith("Authority=")]
 print("签名链: " + " <- ".join(auth))
-if not auth or "Apple Distribution" not in auth[0]:
+if not auth or not auth[0].startswith("Apple Distribution"):
     raise SystemExit("ERROR: 签名主体不是 Apple Distribution: %r" % auth)
 print("产物自检 OK: " + info["CFBundleIdentifier"] + " " + info.get("CFBundleShortVersionString", "?"))
 PY
