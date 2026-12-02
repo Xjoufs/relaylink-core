@@ -116,7 +116,8 @@ final class InjectionModel: ObservableObject {
             }
         } catch {
             note("挂载失败：\(error)")
-            note(VirtualAccessory.methodCensus())            running = false
+            note(VirtualAccessory.methodCensus())
+            running = false
         }
     }
 
