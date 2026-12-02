@@ -22,12 +22,13 @@
 
 // ---------------------------------------------------------------- 配置
 
-static const char *WIFI_SSID = "WIFI_SSID";      // ← 改这里
-static const char *WIFI_PASS = "WIFI_PASS";      // ← 改这里
+// 注意：真名是弯撇号 U+2019，且结尾带一个空格（扫描器原样打印出来的）
+static const char *WIFI_SSID = "Winter\u2019s WIFI ";
+static const char *WIFI_PASS = "92190593";
 
 // 拨出模式：填了服务器地址，板子就主动连出去（家里的板子 → 云端中继）。
 // 留空 "" 时退回被动监听，台架与热点模式照旧可用。
-static const char *SERVER_HOST = "";             // ← 填 VPS 域名或 IP
+static const char *SERVER_HOST = "192.168.31.101";   // 台架先连本机，上线时换成 VPS 域名
 static const uint16_t SERVER_PORT = 8766;
 
 static const uint16_t TCP_PORT = 8765;
@@ -479,6 +480,22 @@ static void connectWiFi() {
     Serial.printf("HTTP: http://%s/\n", WiFi.localIP().toString().c_str());
   } else {
     Serial.println("WIFI: 失败，TCP 服务不启动");
+    // 连不上就地把 2.4G 扫一遍打出来：多半是名字拼写、5G 专网、或密码不对
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_STA);
+    delay(600);
+    int found = -1;
+    for (int attempt = 0; attempt < 3 && found < 0; ++attempt) {
+      found = WiFi.scanNetworks();
+      if (found < 0) { Serial.printf("WIFI: 第 %d 次扫描失败(%d)，重来\n", attempt + 1, found); delay(800); }
+    }
+    Serial.printf("WIFI: 2.4G 上扫到 %d 个网络\n", found);
+    for (int index = 0; index < found; ++index) {
+      Serial.printf("  [%d] \"%s\" RSSI=%d 信道=%d 加密=%d\n", index,
+                    WiFi.SSID(index).c_str(), WiFi.RSSI(index), WiFi.channel(index),
+                    (int)WiFi.encryptionType(index));
+    }
+    WiFi.scanDelete();
   }
 }
 
@@ -510,6 +527,16 @@ static void handleSerial() {
     gBoardBackoff = 2000;
     gBoardRetryAt = 0;
     Serial.println("拨号：已强行断开，马上重拨");
+  } else if (command == 'w') {
+    // 连不上 WiFi 时先看这一行：2.4G 上到底能不能看见这个名字
+    int found = WiFi.scanNetworks();
+    Serial.printf("扫描：%d 个网络（本机只支持 2.4G）\n", found);
+    for (int index = 0; index < found; ++index) {
+      Serial.printf("  [%d] \"%s\" RSSI=%d 信道=%d 加密=%d\n", index,
+                    WiFi.SSID(index).c_str(), WiFi.RSSI(index), WiFi.channel(index),
+                    (int)WiFi.encryptionType(index));
+    }
+    WiFi.scanDelete();
   } else if (command == 'b') {
     busRecover();
     Serial.println("总线：已重铺");

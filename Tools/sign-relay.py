@@ -250,13 +250,13 @@ class Relay:
         session = await self.pool.adopt(reader, writer, label)
         if session is None:
             return
-        # 板子这条连接上不会有请求进来（它是被问的一方），守住即可。
+        # 板子这条连接上不会有请求进来（它是被问的一方）。
+        # 这里只能用 at_eof() 轮询，不能 reader.read()——那会和 call() 里的 readexactly
+        # 抢同一个 StreamReader，asyncio 直接抛 "another coroutine is already waiting"。
         while session.connected:
-            try:
-                chunk = await reader.read(256)
-            except ConnectionResetError:
-                break
-            if not chunk:
+            await asyncio.sleep(1.0)
+            if reader.at_eof():
+                log(f"[{label}] 板子断开（对端关连接）")
                 break
         await session.close()
         self.pool.retire(session)

@@ -50,6 +50,11 @@ targets:
       - path: Sources/RelayLinkApp
     dependencies:
       - target: RelayLink
+    # 描述文件只挂 App target（框架拿到这个设置会报 does not support provisioning profiles）；
+    # CI 在归档前覆写这个文件。
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
     settings:
       base:
         # TestFlight 上传要求有营销图标；图标由 Tools/make-icon.py 生成。

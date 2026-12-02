@@ -154,13 +154,20 @@ opts = {
 (tmp / "ExportOptions.plist").write_bytes(plistlib.dumps(opts))
 PY
 
+# 描述文件只能挂在 App 这个 target 上：框架 target 一旦拿到 PROVISIONING_PROFILE_SPECIFIER
+# 就会报 "does not support provisioning profiles"，所以走 per-target 的 xcconfig。
+cat > Config/Signing.xcconfig <<EOF
+// 由 scripts/sign-ios.sh 在构建前覆写，不要手改。
+PROVISIONING_PROFILE_SPECIFIER = $PROFILE_UUID
+EOF
+say "已写 Config/Signing.xcconfig（profile $PROFILE_UUID 只挂在 App target）"
+
 set -x
 xcodebuild -project RelayLink.xcodeproj -scheme RelayLinkApp -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$TMP/RelayLink.xcarchive" \
   -derivedDataPath "$TMP/DerivedData" \
   PRODUCT_BUNDLE_IDENTIFIER="$IOS_BUNDLE_ID" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$IDENTITY" \
-  PROVISIONING_PROFILE_SPECIFIER="$PROFILE_UUID" \
   OTHER_CODE_SIGN_FLAGS="--keychain $KEYCHAIN" archive
 set +x
 
