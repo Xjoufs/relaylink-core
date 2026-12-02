@@ -236,7 +236,7 @@ public final class VirtualAccessory {
         if RLXInstanceRespondsTo(client, Self.publishingEndpointSelector) {
             // publishConnection 传 YES/NO 都试一次：实测返回值是 BOOL，语义未知，
             // 而类里另有一条 publishConnectionWithUUID: 说明"发布"也可能是独立步骤。
-            var created: AnyObject?
+            var created: Any?
             for publish in [true, false] {
                 created = RLXCreateEndpointPublishing(client,
                                                       UInt32(contract.transportType),

@@ -70,6 +70,8 @@ jobs:
   # 产物是 Ad Hoc IPA，装之前手机必须在描述文件的 ProvisionedDevices 里。
   signed-ipa:
     name: iOS / Ad Hoc 签名 IPA
+    # 框架编不过时不必再起一次签名作业，省一份 macOS 额度。
+    needs: ios-tests
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 40
