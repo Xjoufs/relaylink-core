@@ -61,6 +61,8 @@ final class InjectionModel: ObservableObject {
     private var ticker: Task<Void, Never>?
 
     private func note(_ text: String) {
+        // 同时写系统日志：真机上 UI 之外唯一的取证通道（pymobiledevice3 syslog live）。
+        NSLog("[RelayLink] %@", text)
         lines.append(text)
         if lines.count > 200 { lines.removeFirst(lines.count - 200) }
     }
