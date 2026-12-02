@@ -51,12 +51,12 @@ typedef struct objc_object *id;
 - (void)appendString:(NSString *)other;
 @end
 
-@interface NSSet<__covariant ObjectType> : NSObject
-- (NSArray<ObjectType> *)allObjects;
-@end
-
 @interface NSArray<__covariant ObjectType> : NSObject
 + (instancetype)array;
+@end
+
+@interface NSSet<__covariant ObjectType> : NSObject
+- (NSArray<ObjectType> *)allObjects;
 @end
 
 @interface NSMutableArray<ObjectType> : NSArray<ObjectType>
