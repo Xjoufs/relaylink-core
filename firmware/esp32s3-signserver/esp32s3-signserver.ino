@@ -25,6 +25,11 @@
 static const char *WIFI_SSID = "WIFI_SSID";      // ← 改这里
 static const char *WIFI_PASS = "WIFI_PASS";      // ← 改这里
 
+// 拨出模式：填了服务器地址，板子就主动连出去（家里的板子 → 云端中继）。
+// 留空 "" 时退回被动监听，台架与热点模式照旧可用。
+static const char *SERVER_HOST = "";             // ← 填 VPS 域名或 IP
+static const uint16_t SERVER_PORT = 8766;
+
 static const uint16_t TCP_PORT = 8765;
 static const uint8_t CHIP_ADDR = 0x10;
 static const int PIN_SDA = 8;
@@ -55,6 +60,10 @@ static const uint8_t STATUS_NO_WIFI = 3;
 static WiFiServer server(TCP_PORT);
 static WiFiServer httpServer(80);       // 台架用：手机连热点后开浏览器就能验，不必装工具
 static bool gApMode = false;            // 热点模式下 WiFi.status() 永远不是 WL_CONNECTED
+static WiFiClient gBoard;               // 拨出模式下的常连接：中继把它当板子链路
+static uint32_t gBoardRetryAt = 0;      // 下次允许拨号的时间点（指数退避）
+static uint32_t gBoardBackoff = 2000;
+static uint32_t gBoardDials = 0;
 static uint8_t gCertificate[640];
 static size_t gCertificateLength = 0;
 static uint32_t gSignCount = 0;
@@ -287,6 +296,82 @@ static void handleClient(WiFiClient &client) {
   client.stop();
 }
 
+// ---------------------------------------------------------------- 拨出模式
+
+// 常连接上服务一个请求：答完不关，没数据立刻返回，让 loop 继续跑串口与心跳。
+static bool serveBoard(WiFiClient &board) {
+  static uint8_t payload[256];
+  static uint8_t scratch[640];
+
+  if (!board.available()) return true;              // 空闲
+  uint8_t header[5];
+  board.setTimeout(3000);
+  if (board.readBytes(header, sizeof(header)) != sizeof(header)) return false;
+  if (header[0] != 'R' || header[1] != 'L') return false;
+
+  uint8_t op = header[2];
+  size_t bodyLength = ((size_t)header[3] << 8) | header[4];
+  if (bodyLength > sizeof(payload)) return false;
+  if (bodyLength > 0 && board.readBytes(payload, bodyLength) != bodyLength) return false;
+
+  if (op == OP_CERTIFICATE) {
+    if (gCertificateLength == 0 && !acquireCertificate()) {
+      reply(board, STATUS_CHIP_ERROR, NULL, 0);
+    } else {
+      ++gCertHits;
+      reply(board, STATUS_OK, gCertificate, gCertificateLength);
+    }
+  } else if (op == OP_SIGN) {
+    if (bodyLength != 32) {
+      reply(board, STATUS_BAD_REQUEST, NULL, 0);
+    } else if (signDigest(payload, bodyLength, scratch)) {
+      ++gSignCount;
+      reply(board, STATUS_OK, scratch, 64);
+    } else {
+      ++gSignFail;
+      reply(board, STATUS_CHIP_ERROR, NULL, 0);
+    }
+  } else if (op == OP_HEALTH) {
+    uint8_t selfTest = 0;
+    if (readSelfTest(&selfTest)) {
+      reply(board, STATUS_OK, &selfTest, 1);
+    } else {
+      reply(board, STATUS_CHIP_ERROR, NULL, 0);
+    }
+  } else {
+    reply(board, STATUS_BAD_REQUEST, NULL, 0);
+  }
+  return true;
+}
+
+static bool serverConfigured() {
+  return SERVER_HOST[0] != '\0';
+}
+
+static void dialBoard() {
+  if (!serverConfigured()) return;
+  if (gBoard && gBoard.connected()) return;
+  if (millis() < gBoardRetryAt) return;
+
+  gBoard.stop();
+  Serial.printf("拨号：连 %s:%u ...\n", SERVER_HOST, SERVER_PORT);
+  WiFiClient client;
+  if (!client.connect(SERVER_HOST, SERVER_PORT, 5000)) {
+    client.stop();
+    gBoardBackoff = gBoardBackoff * 2 > 60000 ? 60000 : gBoardBackoff * 2;
+    gBoardRetryAt = millis() + gBoardBackoff;
+    Serial.printf("拨号：失败，%u ms 后再试\n", (unsigned)gBoardBackoff);
+    return;
+  }
+  client.setNoDelay(true);
+  gBoard = client;
+  gBoardBackoff = 2000;
+  ++gBoardDials;
+  Serial.printf("拨号：已连上中继（第 %u 次）\n", (unsigned)gBoardDials);
+}
+
+
+
 // ---------------------------------------------------------------- HTTP 台架
 
 // 只做三件事：看一眼服务活着、取证书、对一段 32 字节摘要签名。
@@ -409,10 +494,22 @@ static void handleSerial() {
                   WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "-",
                   (unsigned)gCertificateLength, (unsigned)gSignCount, (unsigned)gSignFail,
                   ok ? "" : "读不到 ", selfTest);
+    if (serverConfigured()) {
+      Serial.printf("拨号：目标 %s:%u 已连=%s 次数=%u 退避=%u ms\n", SERVER_HOST, SERVER_PORT,
+                    (gBoard && gBoard.connected()) ? "是" : "否", (unsigned)gBoardDials,
+                    (unsigned)gBoardBackoff);
+    } else {
+      Serial.println("拨号：未配置（SERVER_HOST 为空），只做被动监听");
+    }
   } else if (command == 'p') {
     uint8_t selfTest = 0;
     bool ok = readSelfTest(&selfTest);
     Serial.printf("自检：%s 0x40=%02X\n", ok ? "读到" : "失败", selfTest);
+  } else if (command == 'd') {
+    gBoard.stop();
+    gBoardBackoff = 2000;
+    gBoardRetryAt = 0;
+    Serial.println("拨号：已强行断开，马上重拨");
   } else if (command == 'b') {
     busRecover();
     Serial.println("总线：已重铺");
@@ -455,11 +552,29 @@ void setup() {
   }
 
   connectWiFi();
-  Serial.println("就绪：i 状态 / p 自检 / c 证书 / s 试签 / b 总线恢复");
+  Serial.println("就绪：i 状态 / p 自检 / c 证书 / s 试签 / b 总线恢复 / d 重拨");
 }
 
 void loop() {
   handleSerial();
+
+  // 拨出模式：连上就一直用同一条 TCP 服务请求，断了按指数退避重拨。
+  if (serverConfigured() && WiFi.status() == WL_CONNECTED) {
+    dialBoard();
+    if (gBoard && gBoard.connected()) {
+      if (!serveBoard(gBoard)) {
+        Serial.println("拨号：链路异常，重拨");
+        gBoard.stop();
+        gBoardBackoff = 2000;
+        gBoardRetryAt = millis() + 500;
+      }
+    } else if (gBoard) {
+      Serial.println("拨号：连接已断，重拨");
+      gBoard.stop();
+      gBoardBackoff = 2000;
+      gBoardRetryAt = millis() + 500;
+    }
+  }
 
   if (gApMode || WiFi.status() == WL_CONNECTED) {
     WiFiClient client = server.available();

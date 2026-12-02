@@ -414,6 +414,24 @@ async def main_async(args: argparse.Namespace) -> None:
             log(f"统计 在线={len(pool.healthy())} 成功={pool.served} 切换={pool.failed_over} "
                 f"拒绝={pool.rejected} 板子={detail}")
 
+    async def keepalive() -> None:
+        """隔一段时间问一次空闲板子的自检寄存器：顺带把死掉的板子从池里摘掉。
+
+        拨出模式走的是家宽 NAT，映射表静默超时后写下去才会报错；主动问一句能提前发现。
+        """
+        if args.keepalive <= 0:
+            return
+        while True:
+            await asyncio.sleep(args.keepalive)
+            for board in list(pool.healthy()):
+                if board.busy:
+                    continue
+                answer = await board.call(encode_request(OP_HEALTH))
+                if answer is None:
+                    log(f"[{board.label}] 心跳没应答，出池")
+                    pool.retire(board)
+
+    tasks.append(asyncio.create_task(keepalive()))
     tasks.append(asyncio.create_task(stats()))
     await asyncio.gather(*tasks)
 
@@ -427,6 +445,8 @@ def main() -> None:
     parser.add_argument("--app-host", default="0.0.0.0")
     parser.add_argument("--queue", type=int, default=8, help="同时在排队的请求上限")
     parser.add_argument("--board-timeout", type=float, default=6.0, help="单笔转发的超时秒数")
+    parser.add_argument("--keepalive", type=float, default=45.0,
+                        help="空闲板子多久探一次活（秒），0 关闭")
     parser.add_argument("--tls-cert", default=None)
     parser.add_argument("--tls-key", default=None)
     parser.add_argument("--allow-mixed-certs", action="store_true",
