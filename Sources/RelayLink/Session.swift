@@ -59,8 +59,8 @@ public struct Session: Sendable, Equatable {
     public mutating func handle(_ event: Event) -> [Effect] {
         switch (phase, event) {
 
-        // 任何阶段掉链子都回到起点。
-        case (_, .linkLost) where phase != .negotiating:
+        // 任何阶段掉链子都回到起点——包括握手中途：否则 negotiating 会永远卡住。
+        case (_, .linkLost):
             if phase == .dormant { return [] }
             phase = .dormant
             stage = nil

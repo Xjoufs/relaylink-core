@@ -10,6 +10,9 @@ public struct AckLedger: Sendable {
     public struct Entry: Sendable, Equatable {
         public let frame: Frame
         public let firstSentAt: ContinuousClock.Instant
+        /// 最近一次发出（或重传）的时刻。超时计时看它，而不是首次发送时刻——
+        /// 否则每次 sweep 都会因为"距首次发送已超时"而立刻再发一轮。
+        public var lastSentAt: ContinuousClock.Instant
         public var attempts: Int
     }
 
@@ -44,7 +47,10 @@ public struct AckLedger: Sendable {
         if entries[frame.sequence] == nil {
             arrival.append(frame.sequence)
         }
-        entries[frame.sequence] = Entry(frame: frame, firstSentAt: instant, attempts: 1)
+        entries[frame.sequence] = Entry(frame: frame,
+                                        firstSentAt: instant,
+                                        lastSentAt: instant,
+                                        attempts: 1)
         return true
     }
 
@@ -52,6 +58,13 @@ public struct AckLedger: Sendable {
     /// 序号空间按 256 回绕，用模差判断先后，不能直接比较大小。
     @discardableResult
     public mutating func acknowledge(through ack: UInt8) -> Int {
+        // 序号只有 8 位：窗口外的 ack 无法与"回绕"区分。只有落在
+        // [最早在途 - 1, 最早在途 + 窗口] 之内的 ack 才可信，其余整笔忽略。
+        // 例：在途 {130,131} 收到 ack=0，模差 126，若照算会把两帧误删。
+        if let base = arrival.first {
+            let ahead = Int((ack &- base) & 0xFF)
+            guard ahead < 0x80, ahead <= windowSize else { return 0 }
+        }
         var removed = 0
         for sequence in arrival where Self.isCovered(sequence, through: ack) {
             if entries.removeValue(forKey: sequence) != nil { removed += 1 }
@@ -65,11 +78,12 @@ public struct AckLedger: Sendable {
         var result = Sweep()
         for sequence in arrival {
             guard var entry = entries[sequence] else { continue }
-            guard instant - entry.firstSentAt >= retransmitAfter else { continue }
+            guard instant - entry.lastSentAt >= retransmitAfter else { continue }
             if entry.attempts >= maximumRetransmits {
                 result.exhausted.append(entry.frame)
             } else {
                 entry.attempts += 1
+                entry.lastSentAt = instant
                 entries[sequence] = entry
                 result.retransmit.append(entry.frame)
             }
