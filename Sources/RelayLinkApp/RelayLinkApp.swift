@@ -82,11 +82,17 @@ final class InjectionModel: ObservableObject {
             // 诊断文件里仍然留着完整的 type encoding，不用再猜一次。
             note(VirtualAccessory.census(classNames: ["ACCTransportClient"], methodLimit: 200))
             let accessory = try VirtualAccessory()
-            _ = try accessory.attachEndpoint()
+            note("连接对象：\(accessory.connectionDescription)")
             let handle = AccessoryHandle(accessory)
             let channel = Channel(profile: .capturePending, wiring: .init { bytes in
                 handle.deliver(bytes)
             })
+            // 宿主→配件方向：框架回调里把字节喂回会话。以前这截是断的，等于会话单向。
+            accessory.onOutbound = { payload in
+                let bytes = [UInt8](payload)
+                Task { _ = await channel.ingest(bytes) }
+            }
+            _ = try accessory.attachEndpoint()
             self.handle = handle
             self.channel = channel
             running = true

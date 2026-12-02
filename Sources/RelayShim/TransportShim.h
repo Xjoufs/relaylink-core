@@ -56,11 +56,14 @@ FOUNDATION_EXPORT id RLXCreateEndpointNamedThree(id client, NSString *selectorNa
 /// 某条连接下已登记的端点 UUID 列表（端点没建起来时可能是 nil 或空数组）。
 FOUNDATION_EXPORT NSArray<NSString *> * _Nullable RLXEndpointUUIDs(id client, NSString *connectionUUID);
 
+/// 配件→宿主方向的发送入口（iOS 27 实测 selector，返回 void，末参是 reply block）。
+FOUNDATION_EXPORT BOOL RLXSendOutgoingData(id client, NSData *data, NSString *endpointUUID, NSString *connectionUUID);
+
 FOUNDATION_EXPORT id _Nullable RLXCreateEndpointPublishing(id client,
                                                           unsigned int transportType,
                                                           unsigned int protocolIdentifier,
                                                           NSString *identifier,
-                                                          id _Nullable dataOutHandler,
+                                                          void (^ _Nullable dataOutHandler)(NSData *),
                                                           NSString *connectionUUID,
                                                           BOOL publishConnection);
 

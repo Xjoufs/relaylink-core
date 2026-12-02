@@ -159,7 +159,7 @@ id _Nullable RLXCreateEndpointPublishing(id client,
                                          unsigned int transportType,
                                          unsigned int protocolIdentifier,
                                          NSString *identifier,
-                                         id _Nullable dataOutHandler,
+                                         void (^ _Nullable dataOutHandler)(NSData *),
                                          NSString *connectionUUID,
                                          BOOL publishConnection) {
     SEL selector = NSSelectorFromString(
@@ -170,7 +170,7 @@ id _Nullable RLXCreateEndpointPublishing(id client,
     // 注意 dataOutHandler 是 code block，传 nil 很可能被直接拒绝（返回 nil 而不是抛错），
     // 所以调用方没给的时候兜一个空实现。
     if (dataOutHandler == nil) {
-        static void (^noop)(id) = ^(id payload) { (void)payload; };
+        static void (^noop)(NSData *) = ^(NSData *payload) { (void)payload; };
         dataOutHandler = noop;
     }
     return ((id (*)(id, SEL, int, int, id, id, id, BOOL))(void (*)(void))objc_msgSend)(
@@ -180,4 +180,12 @@ NSArray<NSString *> * _Nullable RLXEndpointUUIDs(id client, NSString *connection
     SEL selector = NSSelectorFromString(@"endpointUUIDsForConnectionWithUUID:");
     if (![client respondsToSelector:selector]) { return nil; }
     return ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
+}
+BOOL RLXSendOutgoingData(id client, NSData *data, NSString *endpointUUID, NSString *connectionUUID) {
+    SEL selector = NSSelectorFromString(@"sendOutgoingData:forEndpointWithUUID:connectionUUID:withReply:");
+    if (![client respondsToSelector:selector]) { return NO; }
+    // 实测 encoding：v48@0:8@16@24@32@?40 —— 返回 void，末参是 reply block；传 nil 表示不需要回执。
+    ((void (*)(id, SEL, id, id, id, id))(void (*)(void))objc_msgSend)(
+        client, selector, data, endpointUUID, connectionUUID, nil);
+    return YES;
 }

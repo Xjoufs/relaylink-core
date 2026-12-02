@@ -45,7 +45,13 @@ public struct IdentityVault {
         }
 
         // Apple 的 EC 私钥输入格式：0x04 ‖ X ‖ Y ‖ K（各 32 字节）。
-        let publicPoint = material.point ?? point
+        // 关键：证书里的公钥点必须独立保存并**参与校验**，不能被私钥自带的点顶替——
+        // 否则 SEC1 一旦内嵌了公钥，就会变成"私钥跟自己配对"，证书是真是假完全没验。
+        let certificatePoint = point
+        if let keyPoint = material.point, keyPoint != certificatePoint {
+            throw IdentityError.keyDoesNotMatchCertificate
+        }
+        let publicPoint = certificatePoint
         guard publicPoint.count == 65 else { throw IdentityError.privateKeyUnreadable }
         var keyData = publicPoint
         keyData.append(contentsOf: material.scalar)

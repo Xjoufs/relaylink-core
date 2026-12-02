@@ -155,6 +155,10 @@ public final class VirtualAccessory {
     static let publishingEndpointSelector =
         "createEndpointWithTransportType:andProtocol:andIdentifier:andDataOutHandler:forConnectionWithUUID:publishConnection:"
 
+    /// iOS 27 的配件→宿主发送 selector。
+    static let sendOutgoingSelector =
+        "sendOutgoingData:forEndpointWithUUID:connectionUUID:withReply:"
+
     /// 运行时有那些"看起来像传输客户端"的类。仅用于诊断信息，不参与正常路径。
     static func classCensus(_ needles: [String] = ["ACC", "Transport", "Accessor"]) -> [String] {
         let found = RLXClassNamesContaining(needles) as? [String] ?? []
@@ -185,6 +189,8 @@ public final class VirtualAccessory {
     public let connectionIdentifier: String
     /// 实际解析到的类名（iOS 换代后可能与 ACCTransportClient 不同）。
     public let resolvedClassName: String
+    /// 连接对象本身（必须持有，见 init 里的说明）。
+    private var connectionObject: Any?
     public private(set) var endpointIdentifier: String?
     /// 真正被接受的 transport/protocol 取值（扫出来之后记下）。
     public private(set) var resolvedTransport: UInt32?
@@ -222,18 +228,31 @@ public final class VirtualAccessory {
         self.contract = contract
 
         let identifier = UUID().uuidString
-        guard RLXCreateConnection(shared,
-                                  UInt32(contract.connectionType),
-                                  identifier) != nil
-        else {
+        // 必须强引用这个返回值：它很可能是 +0 返回，一旦被 ARC 释放，
+        // 框架侧的连接也会跟着注销，之后建端点就永远不会成功（三个症状同时出现）。
+        let connection = RLXCreateConnection(shared, UInt32(contract.connectionType), identifier)
+        guard let connection else {
             throw BridgeError.invocationFailed("createConnection")
         }
+        self.connectionObject = connection
         self.connectionIdentifier = identifier
         self.resolvedClassName = className
     }
 
+    /// 宿主→配件方向的数据回调。框架通过 dataOutHandler 把字节交给我们。
+    /// 必须在 attachEndpoint 之前设置；之后不再变更，所以按不可变闭包使用。
+    public var onOutbound: (@Sendable (Data) -> Void)?
+
+    /// 交给框架的那个 block 必须活到端点销毁，否则是悬垂栈 block。
+    private var outboundHandler: Any?
+
     public func attachEndpoint() throws -> String {
         let identifier = UUID().uuidString
+        let callback = onOutbound
+        let handler: ((NSData) -> Void)? = callback.map { deliver in
+            { payload in deliver(payload as Data) }
+        }
+        outboundHandler = handler
         // iOS 27 起建端点变成六参形态（多 andDataOutHandler: 与 publishConnection:）。
         // 先试它；不存在再退回旧的三/四参形态。
         if RLXInstanceRespondsTo(client, Self.publishingEndpointSelector) {
@@ -255,11 +274,13 @@ public final class VirtualAccessory {
                                                               transport,
                                                               proto,
                                                               trial,
-                                                              nil,
+                                                              handler,
                                                               connectionIdentifier,
                                                               publish)
                     let now = RLXEndpointUUIDs(client, connectionIdentifier) as? [String] ?? []
-                    if created != nil || now.count > before.count {
+                    if created != nil || now.contains(where: {
+                        $0.caseInsensitiveCompare(trial) == .orderedSame
+                    }) {
                         resolvedTransport = transport
                         resolvedProtocol = proto
                         endpointIdentifier = trial
@@ -301,6 +322,12 @@ public final class VirtualAccessory {
         return identifier
     }
 
+    /// 连接对象的描述，用来确认它活着、以及框架内部认的 UUID 长什么样。
+    public var connectionDescription: String {
+        guard let connectionObject else { return "（连接对象为空）" }
+        return "conn=\(String(describing: connectionObject)) class=\(String(describing: type(of: connectionObject)))"
+    }
+
     /// 该类里所有含 "ndpoint" 的方法名，仅用于报错时定位改名后的 selector。
     func endpointMethodCensus() -> String {
         let names = RLXInstanceMethodNames(resolvedClassName, ["ndpoint"]) as? [String] ?? []
@@ -310,7 +337,15 @@ public final class VirtualAccessory {
     /// 把字节"从宿主侧"喂给配件端点。对端就是这条通道的读端。
     public func deliver(_ bytes: [UInt8]) throws {
         guard let endpointIdentifier else { throw BridgeError.invocationFailed("endpoint missing") }
-        guard RLXProcessIncomingData(client, Data(bytes), endpointIdentifier) else {
+        let payload = Data(bytes)
+        // 配件→宿主方向：iOS 27 用 sendOutgoingData:...withReply:；老系统用 processIncomingData:。
+        if RLXInstanceRespondsTo(client, Self.sendOutgoingSelector) {
+            guard RLXSendOutgoingData(client, payload, endpointIdentifier, connectionIdentifier) else {
+                throw BridgeError.invocationFailed("sendOutgoingData")
+            }
+            return
+        }
+        guard RLXProcessIncomingData(client, payload, endpointIdentifier) else {
             throw BridgeError.invocationFailed("processIncomingData")
         }
     }
