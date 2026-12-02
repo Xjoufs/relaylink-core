@@ -179,3 +179,24 @@ App ID 是否精确匹配（不接受通配符）、手机是否在 `Provisioned
 ```powershell
 pymobiledevice3 install out\RelayLink.ipa
 ```
+
+### 板子池（`sign-relay.py`）
+
+一块芯片 ~2.2 次/秒 就是容量天花板，想扩容只能加板子。中继因此改成池：
+
+- 每块板接入时先拉一次证书，算指纹；**池内证书必须一致**，不一致的板子直接踢掉
+  （手机会拿 A 的证书去验 B 的签名，混装必挂；真要多证书得在 App 侧做设备亲和）。
+- 请求按「当前最闲」分配，每块板一把锁，同一时刻只允许一笔在飞。
+- 全部忙 → 立刻回 `0xFE busy`；全部掉线 → `0xFF no board`。
+- 某块板在转发中死掉 → 出池，同一条请求换下一块重来（取证书与签名都可重放）。
+
+台架自测（两个假板子共用一张证书）：
+
+```powershell
+python Tools\sign-relay.py --mock-boards 2 --board-port 9001
+python Tools\sign-relay.py --board-host 127.0.0.1:9001,127.0.0.1:9002 --app-port 9453
+python Tools\sign-test.py --host 127.0.0.1 --port 9453 --loop 4
+```
+
+实测：两块板交替服务、`验签 通过`、`通过 4/4`；接入第三块异证书板 → 日志 `证书指纹 ... 与池基准 ... 不一致，拒收`；
+把两块板全停掉 → 客户端拿到 `status=255`（no board）而不是挂住。
