@@ -108,3 +108,32 @@ jobs:
             build/Logs
             build/Build/Products
           if-no-files-found: ignore
+
+  # 签名版：只在手动触发时跑，走 ios-signing environment 拿证书与描述文件。
+  # 产物是 Ad Hoc IPA，装之前手机必须在描述文件的 ProvisionedDevices 里。
+  signed-ipa:
+    name: iOS / Ad Hoc 签名 IPA
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 40
+    environment: ios-signing
+    env:
+      IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+      IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+      IOS_ADHOC_PROFILE_BASE64: ${{ secrets.IOS_ADHOC_PROFILE_BASE64 }}
+      IOS_DEVICE_UDID: ${{ secrets.IOS_DEVICE_UDID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: XcodeGen
+        run: brew install xcodegen && xcodegen generate
+      - name: Sign and export
+        run: bash scripts/sign-ios.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RelayLink-adhoc-ipa
+          path: |
+            artifacts/RelayLink.ipa
+            artifacts/signing-summary.txt
+          if-no-files-found: error

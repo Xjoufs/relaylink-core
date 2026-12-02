@@ -156,3 +156,26 @@ runner 标签的坑：`macos-13` / `macos-14` 镜像已退役，写了也只会�
 - 当前坐标是写死的（`InjectionModel.target`），真机接入时应该换成 `CLLocationManager` 拿到的东西，
   否则注入点和你的实际位置差了半个地球，平台的合理性检查会直接把订阅掐掉。
 
+
+### Ad Hoc 签名流水线（`signed-ipa`）
+
+普通 push 不跑它，只在 Actions 页面手动触发 `apple.yml` 时执行，走 `ios-signing` environment 取四样东西：
+
+| 名字 | 类型 | 内容 |
+|---|---|---|
+| `IOS_BUNDLE_ID` | variable | 登记进 App ID 的 bundle id（默认建议 `com.xjoufs.relaylink`） |
+| `APPLE_TEAM_ID` | variable | 开发者 Team ID（10 位） |
+| `IOS_DISTRIBUTION_P12_BASE64` | secret | 分发证书 `.p12` 的 base64 |
+| `IOS_DISTRIBUTION_P12_PASSWORD` | secret | 上面那个 `.p12` 的密码 |
+| `IOS_ADHOC_PROFILE_BASE64` | secret | Ad Hoc `.mobileprovision` 的 base64 |
+| `IOS_DEVICE_UDID` | secret | 目标手机的 UDID（去掉短横线也可以，脚本按 20–40 位十六进制校验） |
+
+`scripts/sign-ios.sh` 在建临时 keychain、装描述文件、归档、导出前后各做一次校验：Team 是否一致、
+App ID 是否精确匹配（不接受通配符）、手机是否在 `ProvisionedDevices` 里、`get-task-allow` 必须是 false、
+导出后 `codesign --verify --deep --strict` 与内嵌描述文件必须与输入逐字节相同。任一不满足直接失败，不会产出半成品。
+
+装机：
+
+```powershell
+pymobiledevice3 install out\RelayLink.ipa
+```
