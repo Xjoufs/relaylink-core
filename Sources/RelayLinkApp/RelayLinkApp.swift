@@ -65,6 +65,13 @@ final class InjectionModel: ObservableObject {
         NSLog("[RelayLink] %@", text)
         lines.append(text)
         if lines.count > 200 { lines.removeFirst(lines.count - 200) }
+        // 再落一份到沙盒 Documents：`pymobiledevice3 apps pull` 可以直接取回，
+        // 不依赖 syslog 是否抓得到。
+        if let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            let url = dir.appendingPathComponent("diagnostic.txt")
+            let body = ([text] + lines.suffix(20)).joined(separator: "\n")
+            try? body.write(to: url, atomically: true, encoding: .utf8)
+        }
     }
 
     func start() {
