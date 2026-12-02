@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 
 IMAGE="${SHIMCHECK_IMAGE:-docker.m.daocloud.io/library/swift:6.0}"
 
-CLANG_ARGS="-fobjc-arc -fobjc-runtime=ios-16.0 -Wall -Wextra -fsyntax-only -x objective-c -ITools/shim-stubs -ISources/RelayShim Sources/RelayShim/TransportShim.m"
+CLANG_ARGS="-fobjc-arc -fblocks -fobjc-runtime=ios-16.0 -Wall -Wextra -fsyntax-only -x objective-c -ITools/shim-stubs -ISources/RelayShim Sources/RelayShim/TransportShim.m"
 
 # 两种跑法：宿主机有 docker 就用容器里的 clang；已经身处有 clang 的环境（比如
 # `docker run --entrypoint sh ... Tools/shimcheck.sh`）就直接调。
