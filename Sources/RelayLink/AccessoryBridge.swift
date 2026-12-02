@@ -333,6 +333,8 @@ public final class VirtualAccessory {
                             resolvedProtocol = proto
                             resolvedConnectionHandle = handle
                             endpointIdentifier = trial
+                            // 系统侧要看到这个配件，连接得先发布；发布失败只记录，不阻断。
+                            onTrace?("publish conn=\(handle.prefix(8)) -> \(RLXPublishConnection(client, handle))")
                             return trial
                         }
                     }
@@ -389,6 +391,7 @@ public final class VirtualAccessory {
         guard let endpointIdentifier else { throw BridgeError.invocationFailed("endpoint missing") }
         let payload = Data(bytes)
         // 配件→宿主方向：iOS 27 用 sendOutgoingData:...withReply:；老系统用 processIncomingData:。
+        onTrace?("deliver \(bytes.count)B")
         if RLXInstanceRespondsTo(client, Self.sendOutgoingSelector) {
             guard RLXSendOutgoingData(client, payload, endpointIdentifier, effectiveConnectionHandle) else {
                 throw BridgeError.invocationFailed("sendOutgoingData")

@@ -210,6 +210,12 @@ BOOL RLXSendOutgoingData(id client, NSData *data, NSString *endpointUUID, NSStri
     return YES;
 }
 
+BOOL RLXPublishConnection(id client, NSString *connectionUUID) {
+    SEL selector = NSSelectorFromString(@"publishConnectionWithUUID:");
+    if (![client respondsToSelector:selector]) { return NO; }
+    return ((BOOL (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
+}
+
 NSString * _Nullable RLXIdentifierForConnection(id client, NSString *connectionUUID) {
     SEL selector = NSSelectorFromString(@"identifierForConnectionWithUUID:");
     if (![client respondsToSelector:selector]) { return nil; }

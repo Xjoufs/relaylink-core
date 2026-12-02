@@ -116,6 +116,8 @@ final class InjectionModel: ObservableObject {
             // 宿主→配件方向：框架回调里把字节喂回会话。以前这截是断的，等于会话单向。
             accessory.onOutbound = { payload in
                 let bytes = [UInt8](payload)
+                let head = bytes.prefix(8).map { byte in String(format: "%02X", byte) }.joined(separator: " ")
+                AccessoryHandle.trace("inbound \(bytes.count)B: \(head)")
                 Task { _ = await channel.ingest(bytes) }
             }
             accessory.onTrace = { line in AccessoryHandle.trace(line) }
