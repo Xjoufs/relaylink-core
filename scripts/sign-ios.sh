@@ -149,7 +149,7 @@ cat > Config/Signing.xcconfig <<EOF
 // 后者让安装报 DuplicateIdentifier（父 bundle 与 RelayLink.framework 同名）。
 CODE_SIGN_STYLE = Manual
 PROVISIONING_PROFILE_SPECIFIER = $PROFILE_UUID
-PRODUCT_BUNDLE_IDENTIFIER = $IOS_BUNDLE_ID
+RL_BUNDLE_ID = $IOS_BUNDLE_ID
 EOF
 say "已写 Config/Signing.xcconfig（profile $PROFILE_UUID / bundle $IOS_BUNDLE_ID 只挂在 App target）"
 

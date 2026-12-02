@@ -1,3 +1,6 @@
-// 由 scripts/sign-ios.sh 在归档前覆写；只有 App target 引用这个文件，
-// 框架 target 不引用，否则会报 "does not support provisioning profiles"。
+// 只有 App target 引用这个文件（框架拿到 profile / Manual / 同名 bundle 都会出问题）。
+// 这里给默认值，保证非签名构建（unsigned-ipa、单测）也能编过；
+// scripts/sign-ios.sh 在归档前会用真实值覆写整个文件。
+CODE_SIGN_STYLE = Automatic
 PROVISIONING_PROFILE_SPECIFIER =
+RL_BUNDLE_ID = com.example.relaylink.app

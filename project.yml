@@ -57,7 +57,9 @@ targets:
       Release: Config/Signing.xcconfig
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.relaylink.app
+        # 真正的值由 Config/Signing.xcconfig 提供（CI 归档前覆写）；这里的 $(RL_BUNDLE_ID)
+        # 只是把变量转进去——target 层设置会盖掉 xcconfig，所以不能直接写死。
+        PRODUCT_BUNDLE_IDENTIFIER: "$(RL_BUNDLE_ID)"
         TARGETED_DEVICE_FAMILY: "1"
         # TestFlight 上传要求有营销图标；图标由 Tools/make-icon.py 生成。
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
