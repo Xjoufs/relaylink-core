@@ -2,6 +2,7 @@
 
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <stdlib.h>
 
 // cast 到具体函数指针再调用，而不是直接 objc_msgSend(...)：
 // 后者在 ARC 下对返回类型推断不可靠，且变参调用会走错 ABI。

@@ -3,4 +3,9 @@
 
 #include <Foundation/Foundation.h>
 
+// TransportShim.m 里用到的那几个运行时函数；只为 clang -fsyntax-only 服务。
+Class *objc_copyClassList(unsigned int *outCount);
+const char *class_getName(Class cls);
+Class class_getSuperclass(Class cls);
+
 #endif

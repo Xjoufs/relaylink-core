@@ -30,6 +30,21 @@ typedef struct objc_object *id;
 - (BOOL)respondsToSelector:(SEL)selector;
 @end
 
+// 只声明 TransportShim.m 真正用到的成员，够 clang 过语法就行。
+@interface NSString : NSObject
+@property (readonly) unsigned long length;
+- (BOOL)containsString:(NSString *)other;
++ (instancetype)stringWithUTF8String:(const char *)bytes;
+@end
+
+@interface NSArray<__covariant ObjectType> : NSObject
++ (instancetype)array;
+@end
+
+@interface NSMutableArray<ObjectType> : NSArray<ObjectType>
+- (void)addObject:(ObjectType)object;
+@end
+
 Class NSClassFromString(NSString *name);
 SEL NSSelectorFromString(NSString *aSelectorName);
 
