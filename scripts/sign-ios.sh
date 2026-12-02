@@ -158,6 +158,9 @@ PY
 # 就会报 "does not support provisioning profiles"，所以走 per-target 的 xcconfig。
 cat > Config/Signing.xcconfig <<EOF
 // 由 scripts/sign-ios.sh 在构建前覆写，不要手改。
+// 只给 App target：框架 target 一旦拿到 profile 或 Manual 就会在 exportArchive 阶段报
+// "RelayLink.framework does not support provisioning profiles"。
+CODE_SIGN_STYLE = Manual
 PROVISIONING_PROFILE_SPECIFIER = $PROFILE_UUID
 EOF
 say "已写 Config/Signing.xcconfig（profile $PROFILE_UUID 只挂在 App target）"
@@ -167,7 +170,7 @@ xcodebuild -project RelayLink.xcodeproj -scheme RelayLinkApp -configuration Rele
   -destination 'generic/platform=iOS' -archivePath "$TMP/RelayLink.xcarchive" \
   -derivedDataPath "$TMP/DerivedData" \
   PRODUCT_BUNDLE_IDENTIFIER="$IOS_BUNDLE_ID" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$IDENTITY" \
+  CODE_SIGN_IDENTITY="$IDENTITY" \
   OTHER_CODE_SIGN_FLAGS="--keychain $KEYCHAIN" archive
 set +x
 
