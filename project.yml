@@ -50,6 +50,12 @@ targets:
       - path: Sources/RelayLinkApp
     dependencies:
       - target: RelayLink
+    settings:
+      base:
+        # TestFlight 上传要求有营销图标；图标由 Tools/make-icon.py 生成。
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
     info:
       path: Sources/RelayLinkApp/Info.plist
       properties:
