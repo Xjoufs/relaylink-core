@@ -263,10 +263,9 @@ public final class VirtualAccessory {
     public func attachEndpoint() throws -> String {
         let identifier = UUID().uuidString
         let callback = onOutbound
-        let handler: ((NSData) -> Void)? = callback.map { deliver in
-            { payload in deliver(payload as Data) }
-        }
-        outboundHandler = handler
+        // shim 的形参是 `void (^)(NSData *)`，Swift 侧桥接成 `(Data) -> Void`。
+        let handler: ((Data) -> Void)? = callback
+        if let handler { outboundHandler = handler }
         // iOS 27 起建端点变成六参形态（多 andDataOutHandler: 与 publishConnection:）。
         // 先试它；不存在再退回旧的三/四参形态。
         if RLXInstanceRespondsTo(client, Self.publishingEndpointSelector) {
