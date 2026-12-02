@@ -200,6 +200,10 @@ public final class VirtualAccessory {
     public let resolvedClassName: String
     /// 连接对象本身（必须持有，见 init 里的说明）。
     private var connectionObject: Any?
+    /// 建连接时的形状记录：框架是否回显了我们起的 UUID。
+    private var connectionNote = ""
+    /// serverConnection 是否可用（记进诊断，用来区分"没登记"和"没服务"）。
+    private var serverConnectionState = ""
     public private(set) var endpointIdentifier: String?
     /// 真正被接受的 transport/protocol 取值（扫出来之后记下）。
     public private(set) var resolvedTransport: UInt32?
@@ -241,15 +245,33 @@ public final class VirtualAccessory {
         self.client = shared
         self.contract = contract
 
-        let identifier = UUID().uuidString
+        // 到配件守护进程的那条连接。为 nil 时 createConnection 可能只是把名字记下来，
+        // 之后按 UUID 建端点就会找不到连接（before=[] 正是这个症状）。
+        var serverUp = RLXServerConnection(shared) != nil
+        if !serverUp {
+            RLXLaunchServer(shared)
+            serverUp = RLXServerConnection(shared) != nil
+        }
+        self.serverConnectionState = serverUp ? "server=up" : "server=nil"
+
+        let requested = UUID().uuidString
         // 必须强引用这个返回值：它很可能是 +0 返回，一旦被 ARC 释放，
         // 框架侧的连接也会跟着注销，之后建端点就永远不会成功（三个症状同时出现）。
-        let connection = RLXCreateConnection(shared, UInt32(contract.connectionType), identifier)
+        let connection = RLXCreateConnection(shared, UInt32(contract.connectionType), requested)
         guard let connection else {
             throw BridgeError.invocationFailed("createConnection")
         }
-        self.connectionObject = connection
-        self.connectionIdentifier = identifier
+        // 实测这个返回值是 __NSCFString：框架把连接 UUID 直接给回来了。
+        // 后续所有按 UUID 取连接的调用都得用它，不能一直用我们自己编的那个。
+        if let assigned = connection as? String, !assigned.isEmpty {
+            self.connectionObject = connection
+            self.connectionIdentifier = assigned
+            self.connectionNote = "requested=\(requested) assigned=\(assigned)"
+        } else {
+            self.connectionObject = connection
+            self.connectionIdentifier = requested
+            self.connectionNote = "requested=\(requested) returned=\(type(of: connection))"
+        }
         self.resolvedClassName = className
     }
 
@@ -348,7 +370,7 @@ public final class VirtualAccessory {
     /// 连接对象的描述，用来确认它活着、以及框架内部认的 UUID 长什么样。
     public var connectionDescription: String {
         guard let connectionObject else { return "（连接对象为空）" }
-        return "conn=\(String(describing: connectionObject)) class=\(String(describing: type(of: connectionObject)))"
+        return "conn=\(connectionIdentifier) \(connectionNote) \(serverConnectionState) class=\(String(describing: type(of: connectionObject)))"
     }
 
     /// 该类里所有含 "ndpoint" 的方法名，仅用于报错时定位改名后的 selector。

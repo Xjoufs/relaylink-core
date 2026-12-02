@@ -24,8 +24,19 @@ id _Nullable RLXSharedClient(Class cls) {
     return ((RLXZeroArg)(void (*)(void))objc_msgSend)((id)cls, selector);
 }
 
-id _Nullable RLXCreateConnection(id client, unsigned int transportType, NSString *identifier) {
-    SEL selector = NSSelectorFromString(@"createConnectionWithType:andIdentifier:");
+id _Nullable RLXServerConnection(id client) {
+    SEL selector = NSSelectorFromString(@"serverConnection");
+    if (![client respondsToSelector:selector]) { return nil; }
+    return ((RLXZeroArg)(void (*)(void))objc_msgSend)(client, selector);
+}
+
+void RLXLaunchServer(id client) {
+    SEL selector = NSSelectorFromString(@"launchServer");
+    if (![client respondsToSelector:selector]) { return; }
+    ((void (*)(id, SEL))(void (*)(void))objc_msgSend)(client, selector);
+}
+
+id _Nullable RLXCreateConnection(id client, unsigned int transportType, NSString *identifier) {    SEL selector = NSSelectorFromString(@"createConnectionWithType:andIdentifier:");
     if (![client respondsToSelector:selector]) { return nil; }
     return ((RLXTwoArg)(void (*)(void))objc_msgSend)(client, selector, transportType, identifier);
 }

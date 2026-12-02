@@ -16,6 +16,11 @@ FOUNDATION_EXPORT Class _Nullable RLXClassNamed(NSString *className);
 
 FOUNDATION_EXPORT id _Nullable RLXSharedClient(Class cls);
 
+/// 到配件守护进程的那条 server 连接。为 nil 说明还没起，下面的 launchServer 可以拉起。
+FOUNDATION_EXPORT id _Nullable RLXServerConnection(id client);
+
+FOUNDATION_EXPORT void RLXLaunchServer(id client);
+
 FOUNDATION_EXPORT id _Nullable RLXCreateConnection(id client,
                                                    unsigned int transportType,
                                                    NSString *identifier);
