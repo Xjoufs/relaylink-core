@@ -14,6 +14,9 @@ typedef signed char BOOL;
 #define YES ((BOOL)1)
 #define NO ((BOOL)0)
 
+typedef unsigned long NSUInteger;
+typedef long NSInteger;
+
 typedef struct objc_class *Class;
 typedef struct objc_selector *SEL;
 typedef struct objc_object *id;
@@ -32,9 +35,17 @@ typedef struct objc_object *id;
 
 // 只声明 TransportShim.m 真正用到的成员，够 clang 过语法就行。
 @interface NSString : NSObject
-@property (readonly) unsigned long length;
+@property (readonly) NSUInteger length;
 - (BOOL)containsString:(NSString *)other;
++ (instancetype)string;
 + (instancetype)stringWithUTF8String:(const char *)bytes;
++ (instancetype)stringWithFormat:(NSString *)format, ...;
+@end
+
+@interface NSMutableString : NSString
++ (instancetype)string;
+- (void)appendFormat:(NSString *)format, ...;
+- (void)appendString:(NSString *)other;
 @end
 
 @interface NSArray<__covariant ObjectType> : NSObject
@@ -42,7 +53,12 @@ typedef struct objc_object *id;
 @end
 
 @interface NSMutableArray<ObjectType> : NSArray<ObjectType>
++ (instancetype)array;
 - (void)addObject:(ObjectType)object;
+@end
+
+@interface NSData : NSObject
++ (instancetype)dataWithBytes:(const void *)bytes length:(NSUInteger)length;
 @end
 
 Class NSClassFromString(NSString *name);
