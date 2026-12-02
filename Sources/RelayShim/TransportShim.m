@@ -84,3 +84,48 @@ NSArray<NSString *> *RLXClassNamesContaining(NSArray<NSString *> *needles) {
     free(classes);
     return out;
 }
+BOOL RLXInstanceRespondsTo(id object, NSString *selectorName) {
+    if (object == nil || selectorName.length == 0) { return NO; }
+    return [object respondsToSelector:NSSelectorFromString(selectorName)];
+}
+
+id RLXCreateEndpointNamed(id client, NSString *selectorName,
+                          unsigned transportType, unsigned protocolIdentifier,
+                          NSString *identifier, id connection) {
+    SEL selector = NSSelectorFromString(selectorName);
+    if (![client respondsToSelector:selector]) { return nil; }
+    return ((id (*)(id, SEL, unsigned, unsigned, id, id))(void (*)(void))objc_msgSend)(
+        client, selector, transportType, protocolIdentifier, identifier, connection);
+}
+
+id RLXCreateEndpointNamedThree(id client, NSString *selectorName,
+                               unsigned transportType, unsigned protocolIdentifier,
+                               NSString *identifier) {
+    SEL selector = NSSelectorFromString(selectorName);
+    if (![client respondsToSelector:selector]) { return nil; }
+    return ((id (*)(id, SEL, unsigned, unsigned, id))(void (*)(void))objc_msgSend)(
+        client, selector, transportType, protocolIdentifier, identifier);
+}
+
+NSArray<NSString *> *RLXInstanceMethodNames(NSString *className, NSArray<NSString *> *needles) {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    Class cls = NSClassFromString(className);
+    if (cls == Nil) { return out; }
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    if (methods == NULL) { return out; }
+    for (unsigned int i = 0; i < count; i++) {
+        const char *raw = sel_getName(method_getName(methods[i]));
+        if (raw == NULL) { continue; }
+        NSString *name = [NSString stringWithUTF8String:raw];
+        if (name == nil) { continue; }
+        for (NSString *needle in needles) {
+            if (needle.length > 0 && [name containsString:needle]) {
+                [out addObject:name];
+                break;
+            }
+        }
+    }
+    free(methods);
+    return out;
+}

@@ -37,6 +37,21 @@ FOUNDATION_EXPORT void RLXDestroyConnection(id client, NSString *connectionIdent
 /// 把运行时里名字包含给定关键字之一的类名列出来。iOS 版本变动时用它定位私有类的新名字。
 FOUNDATION_EXPORT NSArray<NSString *> *RLXClassNamesContaining(NSArray<NSString *> *needles);
 
+/// 类上是否存在该实例方法（用于在不同 iOS 版本间挑 selector 形态）。
+FOUNDATION_EXPORT BOOL RLXInstanceRespondsTo(id object, NSString *selectorName);
+
+/// 建端点的三种调用形态：4 个参数 / 3 个参数，selector 名由调用方给。
+FOUNDATION_EXPORT id RLXCreateEndpointNamed(id client, NSString *selectorName,
+                                            unsigned transportType, unsigned protocolIdentifier,
+                                            NSString *identifier, id connection);
+
+FOUNDATION_EXPORT id RLXCreateEndpointNamedThree(id client, NSString *selectorName,
+                                                 unsigned transportType, unsigned protocolIdentifier,
+                                                 NSString *identifier);
+
+/// 某个类里名字包含给定关键字的实例方法名（只用于报错定位）。
+FOUNDATION_EXPORT NSArray<NSString *> *RLXInstanceMethodNames(NSString *className, NSArray<NSString *> *needles);
+
 NS_ASSUME_NONNULL_END
 
 #endif

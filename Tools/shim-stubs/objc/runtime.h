@@ -8,4 +8,9 @@ Class *objc_copyClassList(unsigned int *outCount);
 const char *class_getName(Class cls);
 Class class_getSuperclass(Class cls);
 
+typedef struct objc_method *Method;
+Method *class_copyMethodList(Class cls, unsigned int *outCount);
+SEL method_getName(Method method);
+const char *sel_getName(SEL selector);
+
 #endif

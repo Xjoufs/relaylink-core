@@ -127,14 +127,22 @@ public enum ContractValidator {
 public final class VirtualAccessory {
 
     /// 依赖的全部调用形态。缺失任何一条即视为平台不兼容。
+    /// 注意：建端点这条**不在这里**——它在不同 iOS 上改过名，由 `endpointSelectors` 动态挑。
     public static let contracts: [SymbolContract] = [
         SymbolContract("sharedClient", returns: "@", isClassMethod: true),
         SymbolContract("createConnectionWithType:andIdentifier:", returns: "@", arguments: ["I", "@"]),
-        SymbolContract("createEndpointWithTransportType:andProtocol:andIdentifier:forConnection:", returns: "@",
-                       arguments: ["I", "I", "@", "@"]),
         SymbolContract("processIncomingData:forEndpointWithUUID:", returns: "v", arguments: ["@", "@"]),
         SymbolContract("destroyEndpointWithUUID:", returns: "v", arguments: ["@"]),
         SymbolContract("destroyConnectionWithUUID:", returns: "v", arguments: ["@"])
+    ]
+
+    /// 建端点的候选形态，按"参数最全"到"最简"排列；运行时挑第一个存在的。
+    /// iOS 27 上 `...forConnection:` 已经不在了（实测 selectorUnavailable），所以必须先探测。
+    public static let endpointSelectors: [(name: String, arguments: [String])] = [
+        ("createEndpointWithTransportType:andProtocol:andIdentifier:forConnection:", ["I", "I", "@", "@"]),
+        ("createEndpointWithTransportType:andProtocol:andIdentifier:connection:", ["I", "I", "@", "@"]),
+        ("createEndpointWithTransportType:andProtocol:andIdentifier:connectionUUID:", ["I", "I", "@", "@"]),
+        ("createEndpointWithTransportType:andProtocol:andIdentifier:", ["I", "I", "@"])
     ]
 
     private let client: NSObject
@@ -145,6 +153,8 @@ public final class VirtualAccessory {
         return Array(found.sorted().prefix(40))
     }
     public let connectionIdentifier: String
+    /// 实际解析到的类名（iOS 换代后可能与 ACCTransportClient 不同）。
+    public let resolvedClassName: String
     public private(set) var endpointIdentifier: String?
     private let contract: VirtualTransportContract
 
@@ -186,20 +196,44 @@ public final class VirtualAccessory {
             throw BridgeError.invocationFailed("createConnection")
         }
         self.connectionIdentifier = identifier
+        self.resolvedClassName = className
     }
 
     public func attachEndpoint() throws -> String {
         let identifier = UUID().uuidString
-        guard RLXCreateEndpoint(client,
-                                UInt32(contract.transportType),
-                                UInt32(contract.protocolIdentifier),
-                                identifier,
-                                connectionIdentifier) != nil
-        else {
-            throw BridgeError.invocationFailed("createEndpoint")
+        guard let shape = Self.endpointSelectors.first(where: { shape in
+            RLXInstanceRespondsTo(client, shape.name)
+        }) else {
+            throw BridgeError.selectorUnavailable(
+                "建端点：四种形态都不在；该类含 endpoint 的方法：\(endpointMethodCensus())"
+            )
+        }
+        if shape.arguments.count == 4 {
+            guard RLXCreateEndpointNamed(client, shape.name,
+                                         UInt32(contract.transportType),
+                                         UInt32(contract.protocolIdentifier),
+                                         identifier,
+                                         connectionIdentifier) != nil
+            else {
+                throw BridgeError.invocationFailed("createEndpoint(\(shape.name))")
+            }
+        } else {
+            guard RLXCreateEndpointNamedThree(client, shape.name,
+                                              UInt32(contract.transportType),
+                                              UInt32(contract.protocolIdentifier),
+                                              identifier) != nil
+            else {
+                throw BridgeError.invocationFailed("createEndpoint(\(shape.name))")
+            }
         }
         endpointIdentifier = identifier
         return identifier
+    }
+
+    /// 该类里所有含 "ndpoint" 的方法名，仅用于报错时定位改名后的 selector。
+    func endpointMethodCensus() -> String {
+        let names = RLXInstanceMethodNames(resolvedClassName, ["ndpoint"]) as? [String] ?? []
+        return names.sorted().joined(separator: ",")
     }
 
     /// 把字节"从宿主侧"喂给配件端点。对端就是这条通道的读端。
