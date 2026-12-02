@@ -83,15 +83,32 @@ security set-keychain-settings -lut 3600 "$KEYCHAIN"
 security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
 if ! security import "$TMP/cert.p12" -k "$KEYCHAIN" -P "$IOS_DISTRIBUTION_P12_PASSWORD" \
        -T /usr/bin/codesign -T /usr/bin/security >/dev/null 2>&1; then
-  # OpenSSL 3 的 PBES2 包 macOS security 不认，用 openssl 重封一次（私钥不落明文文件）
-  OPENSSL3="$(command -v openssl)"
-  "$OPENSSL3" pkcs12 -in "$TMP/cert.p12" -nokeys -passin env:IOS_DISTRIBUTION_P12_PASSWORD \
-      > "$TMP/public.pem" 2>/dev/null || fail "p12 打不开：密码错或文件损坏"
-  { "$OPENSSL3" pkcs12 -in "$TMP/cert.p12" -nocerts -nodes \
-      -passin env:IOS_DISTRIBUTION_P12_PASSWORD 2>/dev/null && cat "$TMP/public.pem"; } \
-    | "$OPENSSL3" pkcs12 -export -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES \
-        -macalg sha1 -iter 100000 -passout env:IOS_DISTRIBUTION_P12_PASSWORD \
-        -out "$TMP/compat.p12" 2>/dev/null || fail "p12 重封失败"
+  # OpenSSL 3 导出的 p12 用 PBES2，macOS 的 security 不认，得先重封成老算法。
+  # 私钥只走管道，不落明文文件。
+  OPENSSL3=""
+  for candidate in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl \
+                   /opt/homebrew/bin/openssl "$(command -v openssl || true)"; do
+    [ -n "$candidate" ] && [ -x "$candidate" ] || continue
+    if "$candidate" version 2>/dev/null | grep -q '^OpenSSL 3'; then OPENSSL3="$candidate"; break; fi
+  done
+  [ -n "$OPENSSL3" ] || fail "找不到 OpenSSL 3；macOS 自带的 LibreSSL 转不了这种 p12"
+  say "导入失败，改用 $OPENSSL3 重封 p12"
+
+  "$OPENSSL3" pkcs12 -in "$TMP/cert.p12" -nodes -passin env:IOS_DISTRIBUTION_P12_PASSWORD \
+      -out "$TMP/chain.pem" 2>"$TMP/decode.err" || { cat "$TMP/decode.err"; fail "p12 打不开：密码错或文件损坏"; }
+
+  # 先试 -legacy（一条命令搞定），不行再用显式老参数
+  if ! "$OPENSSL3" pkcs12 -export -legacy -in "$TMP/chain.pem" \
+        -passout env:IOS_DISTRIBUTION_P12_PASSWORD -out "$TMP/compat.p12" 2>"$TMP/export.err"; then
+    if ! "$OPENSSL3" pkcs12 -export -in "$TMP/chain.pem" \
+          -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 \
+          -passout env:IOS_DISTRIBUTION_P12_PASSWORD -out "$TMP/compat.p12" 2>>"$TMP/export.err"; then
+      cat "$TMP/export.err"
+      fail "p12 重封失败"
+    fi
+  fi
+  rm -f "$TMP/chain.pem"
+
   security import "$TMP/compat.p12" -k "$KEYCHAIN" -P "$IOS_DISTRIBUTION_P12_PASSWORD" \
       -T /usr/bin/codesign -T /usr/bin/security >/dev/null 2>&1 || fail "重封后的 p12 仍导入失败"
   say "p12 已按兼容格式重新封装后导入"
