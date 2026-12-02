@@ -31,6 +31,9 @@ typedef struct objc_object *id;
 @interface NSObject
 + (BOOL)respondsToSelector:(SEL)selector;
 - (BOOL)respondsToSelector:(SEL)selector;
++ (Class)class;
+- (Class)class;
+- (BOOL)isKindOfClass:(Class)aClass;
 @end
 
 // 只声明 TransportShim.m 真正用到的成员，够 clang 过语法就行。
