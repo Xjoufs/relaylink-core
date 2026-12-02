@@ -186,6 +186,9 @@ public final class VirtualAccessory {
     /// 实际解析到的类名（iOS 换代后可能与 ACCTransportClient 不同）。
     public let resolvedClassName: String
     public private(set) var endpointIdentifier: String?
+    /// 真正被接受的 transport/protocol 取值（扫出来之后记下）。
+    public private(set) var resolvedTransport: UInt32?
+    public private(set) var resolvedProtocol: UInt32?
     private let contract: VirtualTransportContract
 
     public init(
@@ -236,37 +239,38 @@ public final class VirtualAccessory {
         if RLXInstanceRespondsTo(client, Self.publishingEndpointSelector) {
             // 先记下这条连接现有的端点，用来判断"返回 nil 但其实建成了"这种情况。
             let before = RLXEndpointUUIDs(client, connectionIdentifier) as? [String] ?? []
-            // publishConnection 传 YES/NO 都试一次：实测返回值是 BOOL，语义未知，
-            // 而类里另有一条 publishConnectionWithUUID: 说明"发布"也可能是独立步骤。
-            var created: Any?
-            for publish in [true, false] {
-                created = RLXCreateEndpointPublishing(client,
-                                                      UInt32(contract.transportType),
-                                                      UInt32(contract.protocolIdentifier),
-                                                      identifier,
-                                                      nil,
-                                                      connectionIdentifier,
-                                                      publish)
-                if created != nil { break }
-            }
-            if created == nil {
-                // 返回 nil 不等于没建成：查一下这条连接下有没有多出端点。
-                let after = RLXEndpointUUIDs(client, connectionIdentifier) as? [String] ?? []
-                let added = after.filter { candidate in
-                    !before.contains(where: { $0.caseInsensitiveCompare(candidate) == .orderedSame })
+            // iOS 27 的 transportType / protocol 取值可能变了，所以按小范围扫一遍：
+            // 先用契约里的值，再从 0..8 全组合补试；每次用新的 UUID，避免撞上"重复标识符"。
+            var candidates: [(UInt32, UInt32)] = [(UInt32(contract.transportType), UInt32(contract.protocolIdentifier))]
+            for transport in UInt32(0)...8 {
+                for proto in UInt32(0)...8
+                where !(transport == candidates[0].0 && proto == candidates[0].1) {
+                    candidates.append((transport, proto))
                 }
-                if let adopted = added.first {
-                    endpointIdentifier = adopted
-                    return adopted
-                }
-                throw BridgeError.invocationFailed(
-                    "createEndpoint(publishing) nil; t=\(contract.transportType) "
-                    + "p=\(contract.protocolIdentifier) conn=\(connectionIdentifier) id=\(identifier) "
-                    + "before=\(before) after=\(after)"
-                )
             }
-            endpointIdentifier = identifier
-            return identifier
+            for (transport, proto) in candidates {
+                for publish in [false, true] {
+                    let trial = UUID().uuidString
+                    let created = RLXCreateEndpointPublishing(client,
+                                                              transport,
+                                                              proto,
+                                                              trial,
+                                                              nil,
+                                                              connectionIdentifier,
+                                                              publish)
+                    let now = RLXEndpointUUIDs(client, connectionIdentifier) as? [String] ?? []
+                    if created != nil || now.count > before.count {
+                        resolvedTransport = transport
+                        resolvedProtocol = proto
+                        endpointIdentifier = trial
+                        return trial
+                    }
+                }
+            }
+            throw BridgeError.invocationFailed(
+                "createEndpoint 全组合都失败；conn=\(connectionIdentifier) before=\(before) "
+                + "已试 \(candidates.count * 2) 次（transport 0…8 × protocol 0…8 × publish 0/1）"
+            )
         }
         guard let shape = Self.endpointSelectors.first(where: { shape in
             RLXInstanceRespondsTo(client, shape.name)
