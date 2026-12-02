@@ -34,6 +34,9 @@ FOUNDATION_EXPORT void RLXDestroyEndpoint(id client, NSString *endpointIdentifie
 
 FOUNDATION_EXPORT void RLXDestroyConnection(id client, NSString *connectionIdentifier);
 
+/// 把运行时里名字包含给定关键字之一的类名列出来。iOS 版本变动时用它定位私有类的新名字。
+FOUNDATION_EXPORT NSArray<NSString *> *RLXClassNamesContaining(NSArray<NSString *> *needles);
+
 NS_ASSUME_NONNULL_END
 
 #endif

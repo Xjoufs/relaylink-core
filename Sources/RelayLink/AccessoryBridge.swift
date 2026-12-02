@@ -138,6 +138,12 @@ public final class VirtualAccessory {
     ]
 
     private let client: NSObject
+
+    /// 运行时有那些"看起来像传输客户端"的类。仅用于诊断信息，不参与正常路径。
+    static func classCensus(_ needles: [String] = ["ACC", "Transport", "Accessor"]) -> [String] {
+        let found = RLXClassNamesContaining(needles) as? [String] ?? []
+        return Array(found.sorted().prefix(40))
+    }
     public let connectionIdentifier: String
     public private(set) var endpointIdentifier: String?
     private let contract: VirtualTransportContract
@@ -150,12 +156,19 @@ public final class VirtualAccessory {
             let reason = dlerror().map { String(cString: $0) } ?? "unknown"
             throw BridgeError.frameworkUnavailable(reason)
         }
-        guard let symbol = dlsym(handle, "ACCTransportClient") else {
-            throw BridgeError.classUnavailable("ACCTransportClient")
+        // 正常路径靠导出符号；iOS 换代后符号可能改名，退回到运行时按类名模糊匹配。
+        let className: String
+        if let symbol = dlsym(handle, "ACCTransportClient") {
+            className = String(cString: symbol.assumingMemoryBound(to: CChar.self))
+        } else if let guess = Self.classCensus(["TransportClient"]).first {
+            className = guess
+        } else {
+            throw BridgeError.classUnavailable(
+                "ACCTransportClient 符号缺失；运行时候选：\(Self.classCensus().joined(separator: ","))"
+            )
         }
-        let className = String(cString: symbol.assumingMemoryBound(to: CChar.self))
         guard let cls = RLXClassNamed(className) else {
-            throw BridgeError.classUnavailable(className)
+            throw BridgeError.classUnavailable("\(className)；运行时候选：\(Self.classCensus().joined(separator: ","))")
         }
         try Self.contracts.forEach { try ContractValidator.verify($0, on: cls) }
 

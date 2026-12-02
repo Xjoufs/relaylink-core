@@ -62,3 +62,24 @@ void RLXDestroyConnection(id client, NSString *connectionIdentifier) {
     if (![client respondsToSelector:selector]) { return; }
     ((RLXVoidOneArg)(void (*)(void))objc_msgSend)(client, selector, connectionIdentifier);
 }
+
+NSArray<NSString *> *RLXClassNamesContaining(NSArray<NSString *> *needles) {
+    unsigned int count = 0;
+    Class *classes = objc_copyClassList(&count);
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    if (classes == NULL) { return out; }
+    for (unsigned int i = 0; i < count; i++) {
+        const char *raw = class_getName(classes[i]);
+        if (raw == NULL) { continue; }
+        NSString *name = [NSString stringWithUTF8String:raw];
+        if (name == nil) { continue; }
+        for (NSString *needle in needles) {
+            if (needle.length > 0 && [name containsString:needle]) {
+                [out addObject:name];
+                break;
+            }
+        }
+    }
+    free(classes);
+    return out;
+}
