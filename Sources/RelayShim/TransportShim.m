@@ -189,3 +189,11 @@ BOOL RLXSendOutgoingData(id client, NSData *data, NSString *endpointUUID, NSStri
         client, selector, data, endpointUUID, connectionUUID, nil);
     return YES;
 }
+
+NSString * _Nullable RLXIdentifierForConnection(id client, NSString *connectionUUID) {
+    SEL selector = NSSelectorFromString(@"identifierForConnectionWithUUID:");
+    if (![client respondsToSelector:selector]) { return nil; }
+    // 实测 encoding：@24@0:8@16 —— 一个入参、返回对象。
+    id identifier = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
+    return [identifier isKindOfClass:[NSString class]] ? (NSString *)identifier : nil;
+}

@@ -86,8 +86,12 @@ public enum ContractValidator {
     static func family(_ token: String) -> String {
         switch token {
         case "B", "c": return "bool"
-        case "I", "Q", "i", "q", "s", "S": return "integer"
-        case "f", "d": return "float"
+        // 宽度必须区分，只合并符号：把 int64 当 int32 传，在 arm64 上是真错配。
+        case "I", "i": return "int32"
+        case "Q", "q": return "int64"
+        case "s", "S": return "int16"
+        case "f": return "float32"
+        case "d": return "float64"
         case "@": return "object"
         case ":": return "selector"
         case "v": return "void"
@@ -172,7 +176,12 @@ public final class VirtualAccessory {
         methodLimit: UInt = 140
     ) -> String {
         let all = classCensus(needles)
-        let ordered = all.filter { $0.contains("Transport") } + all.filter { !$0.contains("Transport") }
+        // 精确名优先：按字母序取前两个会把 AAFAnalyticsTransport* 排到 ACCTransportClient 前面，
+        // 于是诊断文件里 dump 的全是无关类。
+        let exact = all.filter { $0.hasSuffix("TransportClient") }
+        let broad = all.filter { $0.contains("Transport") && !$0.hasSuffix("TransportClient") }
+        let rest = all.filter { !$0.contains("Transport") }
+        let ordered = exact + broad + rest
         return census(classNames: Array(ordered.prefix(classLimit)), methodLimit: methodLimit)
     }
 
@@ -195,6 +204,11 @@ public final class VirtualAccessory {
     /// 真正被接受的 transport/protocol 取值（扫出来之后记下）。
     public private(set) var resolvedTransport: UInt32?
     public private(set) var resolvedProtocol: UInt32?
+    /// 真正被框架接受的连接句柄（可能不是我们传进去的那个 UUID）。
+    public private(set) var resolvedConnectionHandle: String?
+
+    /// 发数据/销毁时该用的连接句柄。
+    private var effectiveConnectionHandle: String { resolvedConnectionHandle ?? connectionIdentifier }
     private let contract: VirtualTransportContract
 
     public init(
@@ -258,6 +272,13 @@ public final class VirtualAccessory {
         if RLXInstanceRespondsTo(client, Self.publishingEndpointSelector) {
             // 先记下这条连接现有的端点，用来判断"返回 nil 但其实建成了"这种情况。
             let before = RLXEndpointUUIDs(client, connectionIdentifier) as? [String] ?? []
+            // 框架可能给这条连接另外分配了 identifier（createConnection 的入参只是我们起的名字）。
+            // 类里的 identifierForConnectionWithUUID: 说明两者确实不是一回事，所以两个都试。
+            var handles: [String] = []
+            if let assigned = RLXIdentifierForConnection(client, connectionIdentifier), !assigned.isEmpty {
+                handles.append(assigned)
+            }
+            handles.append(connectionIdentifier)
             // iOS 27 的 transportType / protocol 取值可能变了，所以按小范围扫一遍：
             // 先用契约里的值，再从 0..8 全组合补试；每次用新的 UUID，避免撞上"重复标识符"。
             var candidates: [(UInt32, UInt32)] = [(UInt32(contract.transportType), UInt32(contract.protocolIdentifier))]
@@ -267,30 +288,33 @@ public final class VirtualAccessory {
                     candidates.append((transport, proto))
                 }
             }
-            for (transport, proto) in candidates {
-                for publish in [false, true] {
-                    let trial = UUID().uuidString
-                    let created = RLXCreateEndpointPublishing(client,
-                                                              transport,
-                                                              proto,
-                                                              trial,
-                                                              handler,
-                                                              connectionIdentifier,
-                                                              publish)
-                    let now = RLXEndpointUUIDs(client, connectionIdentifier) as? [String] ?? []
-                    if created != nil || now.contains(where: {
-                        $0.caseInsensitiveCompare(trial) == .orderedSame
-                    }) {
-                        resolvedTransport = transport
-                        resolvedProtocol = proto
-                        endpointIdentifier = trial
-                        return trial
+            for handle in handles {
+                for (transport, proto) in candidates {
+                    for publish in [false, true] {
+                        let trial = UUID().uuidString
+                        let created = RLXCreateEndpointPublishing(client,
+                                                                  transport,
+                                                                  proto,
+                                                                  trial,
+                                                                  handler,
+                                                                  handle,
+                                                                  publish)
+                        let now = RLXEndpointUUIDs(client, handle) as? [String] ?? []
+                        if created != nil || now.contains(where: {
+                            $0.caseInsensitiveCompare(trial) == .orderedSame
+                        }) {
+                            resolvedTransport = transport
+                            resolvedProtocol = proto
+                            resolvedConnectionHandle = handle
+                            endpointIdentifier = trial
+                            return trial
+                        }
                     }
                 }
             }
             throw BridgeError.invocationFailed(
-                "createEndpoint 全组合都失败；conn=\(connectionIdentifier) before=\(before) "
-                + "已试 \(candidates.count * 2) 次（transport 0…8 × protocol 0…8 × publish 0/1）"
+                "createEndpoint 全组合都失败；conn=\(connectionIdentifier) handles=\(handles) before=\(before) "
+                + "已试 \(handles.count * candidates.count * 2) 次（handle × transport 0…8 × protocol 0…8 × publish 0/1）"
             )
         }
         guard let shape = Self.endpointSelectors.first(where: { shape in
@@ -340,7 +364,7 @@ public final class VirtualAccessory {
         let payload = Data(bytes)
         // 配件→宿主方向：iOS 27 用 sendOutgoingData:...withReply:；老系统用 processIncomingData:。
         if RLXInstanceRespondsTo(client, Self.sendOutgoingSelector) {
-            guard RLXSendOutgoingData(client, payload, endpointIdentifier, connectionIdentifier) else {
+            guard RLXSendOutgoingData(client, payload, endpointIdentifier, effectiveConnectionHandle) else {
                 throw BridgeError.invocationFailed("sendOutgoingData")
             }
             return
@@ -354,7 +378,7 @@ public final class VirtualAccessory {
         if let endpointIdentifier {
             RLXDestroyEndpoint(client, endpointIdentifier)
         }
-        RLXDestroyConnection(client, connectionIdentifier)
+        RLXDestroyConnection(client, effectiveConnectionHandle)
     }
 }
 
