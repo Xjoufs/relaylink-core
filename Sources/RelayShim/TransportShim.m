@@ -176,3 +176,8 @@ id _Nullable RLXCreateEndpointPublishing(id client,
     return ((id (*)(id, SEL, int, int, id, id, id, BOOL))(void (*)(void))objc_msgSend)(
         client, selector, (int)transportType, (int)protocolIdentifier, identifier, dataOutHandler, connectionUUID, publishConnection);
 }
+NSArray<NSString *> * _Nullable RLXEndpointUUIDs(id client, NSString *connectionUUID) {
+    SEL selector = NSSelectorFromString(@"endpointUUIDsForConnectionWithUUID:");
+    if (![client respondsToSelector:selector]) { return nil; }
+    return ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
+}

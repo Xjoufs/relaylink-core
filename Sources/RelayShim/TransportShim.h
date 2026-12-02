@@ -53,6 +53,9 @@ FOUNDATION_EXPORT id RLXCreateEndpointNamedThree(id client, NSString *selectorNa
 /// selector 名为
 ///   createEndpointWithTransportType:andProtocol:andIdentifier:andDataOutHandler:forConnectionWithUUID:publishConnection:
 /// handler 传 nil 表示"数据由调用方用 processIncomingData: 推进去"。
+/// 某条连接下已登记的端点 UUID 列表（端点没建起来时可能是 nil 或空数组）。
+FOUNDATION_EXPORT NSArray<NSString *> * _Nullable RLXEndpointUUIDs(id client, NSString *connectionUUID);
+
 FOUNDATION_EXPORT id _Nullable RLXCreateEndpointPublishing(id client,
                                                           unsigned int transportType,
                                                           unsigned int protocolIdentifier,
