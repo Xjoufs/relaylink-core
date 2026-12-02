@@ -155,3 +155,17 @@ NSString *RLXClassMethodCensus(NSString *className, NSUInteger methodLimit) {
     }
     return out;
 }
+id _Nullable RLXCreateEndpointPublishing(id client,
+                                         unsigned int transportType,
+                                         unsigned int protocolIdentifier,
+                                         NSString *identifier,
+                                         id _Nullable dataOutHandler,
+                                         NSString *connectionUUID,
+                                         BOOL publishConnection) {
+    SEL selector = NSSelectorFromString(
+        @"createEndpointWithTransportType:andProtocol:andIdentifier:andDataOutHandler:forConnectionWithUUID:publishConnection:");
+    if (![client respondsToSelector:selector]) { return nil; }
+    // 六个参数全走通用寄存器 + 栈，顺序错一位就会读到别的对象，所以这里不做任何"省略中间参数"的尝试。
+    return ((id (*)(id, SEL, unsigned int, unsigned int, id, id, id, BOOL))(void (*)(void))objc_msgSend)(
+        client, selector, transportType, protocolIdentifier, identifier, dataOutHandler, connectionUUID, publishConnection);
+}

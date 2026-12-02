@@ -49,6 +49,18 @@ FOUNDATION_EXPORT id RLXCreateEndpointNamedThree(id client, NSString *selectorNa
                                                  unsigned transportType, unsigned protocolIdentifier,
                                                  NSString *identifier);
 
+/// iOS 27 形态：多出 `andDataOutHandler:` 与 `publishConnection:` 两个参数。
+/// selector 名为
+///   createEndpointWithTransportType:andProtocol:andIdentifier:andDataOutHandler:forConnectionWithUUID:publishConnection:
+/// handler 传 nil 表示"数据由调用方用 processIncomingData: 推进去"。
+FOUNDATION_EXPORT id _Nullable RLXCreateEndpointPublishing(id client,
+                                                          unsigned int transportType,
+                                                          unsigned int protocolIdentifier,
+                                                          NSString *identifier,
+                                                          id _Nullable dataOutHandler,
+                                                          NSString *connectionUUID,
+                                                          BOOL publishConnection);
+
 /// 某个类里名字包含给定关键字的实例方法名（只用于报错定位）。
 FOUNDATION_EXPORT NSArray<NSString *> *RLXInstanceMethodNames(NSString *className, NSArray<NSString *> *needles);
 

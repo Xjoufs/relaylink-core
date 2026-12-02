@@ -151,6 +151,10 @@ public final class VirtualAccessory {
 
     private let client: NSObject
 
+    /// iOS 27 的建端点 selector（六参）。实测来自 `endpointMethodCensus()` 的回读。
+    static let publishingEndpointSelector =
+        "createEndpointWithTransportType:andProtocol:andIdentifier:andDataOutHandler:forConnectionWithUUID:publishConnection:"
+
     /// 运行时有那些"看起来像传输客户端"的类。仅用于诊断信息，不参与正常路径。
     static func classCensus(_ needles: [String] = ["ACC", "Transport", "Accessor"]) -> [String] {
         let found = RLXClassNamesContaining(needles) as? [String] ?? []
@@ -165,9 +169,15 @@ public final class VirtualAccessory {
     ) -> String {
         let all = classCensus(needles)
         let ordered = all.filter { $0.contains("Transport") } + all.filter { !$0.contains("Transport") }
-        let picked = ordered.prefix(classLimit)
+        return census(classNames: Array(ordered.prefix(classLimit)), methodLimit: methodLimit)
+    }
+
+    /// 按显式类名取方法清单（含 type encoding）。名字不存在时退回模糊匹配。
+    public static func census(classNames: [String], methodLimit: UInt = 140) -> String {
+        let existing = classNames.filter { RLXClassNamed($0) != nil }
+        let picked = existing.isEmpty ? Array(classCensus().prefix(2)) : existing
         guard !picked.isEmpty else {
-            return "（没有类名包含 \(needles.joined(separator: "/"))）"
+            return "（没有可用类名：\(classNames.joined(separator: ","))）"
         }
         return picked.map { RLXClassMethodCensus($0, methodLimit) }.joined(separator: "\n")
     }
@@ -221,6 +231,22 @@ public final class VirtualAccessory {
 
     public func attachEndpoint() throws -> String {
         let identifier = UUID().uuidString
+        // iOS 27 起建端点变成六参形态（多 andDataOutHandler: 与 publishConnection:）。
+        // 先试它；不存在再退回旧的三/四参形态。
+        if RLXInstanceRespondsTo(client, Self.publishingEndpointSelector) {
+            guard RLXCreateEndpointPublishing(client,
+                                              UInt32(contract.transportType),
+                                              UInt32(contract.protocolIdentifier),
+                                              identifier,
+                                              nil,
+                                              connectionIdentifier,
+                                              true) != nil
+            else {
+                throw BridgeError.invocationFailed("createEndpoint(publishing)")
+            }
+            endpointIdentifier = identifier
+            return identifier
+        }
         guard let shape = Self.endpointSelectors.first(where: { shape in
             RLXInstanceRespondsTo(client, shape.name)
         }) else {

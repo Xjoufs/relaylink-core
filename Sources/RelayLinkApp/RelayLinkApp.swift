@@ -78,6 +78,9 @@ final class InjectionModel: ObservableObject {
     func start() {
         guard !running else { return }
         do {
+            // 先把这类的方法签名落到文件里再动手：万一下面的调用把进程打崩，
+            // 诊断文件里仍然留着完整的 type encoding，不用再猜一次。
+            note(VirtualAccessory.census(classNames: ["ACCTransportClient"], methodLimit: 200))
             let accessory = try VirtualAccessory()
             _ = try accessory.attachEndpoint()
             let handle = AccessoryHandle(accessory)
@@ -113,8 +116,7 @@ final class InjectionModel: ObservableObject {
             }
         } catch {
             note("挂载失败：\(error)")
-            note(VirtualAccessory.methodCensus())
-            running = false
+            note(VirtualAccessory.methodCensus())            running = false
         }
     }
 
