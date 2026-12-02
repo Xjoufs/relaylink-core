@@ -62,52 +62,9 @@ jobs:
             -destination '${{ steps.sim.outputs.destination }}' \
             CODE_SIGNING_ALLOWED=NO
 
-  # 不挂 needs: ios-tests —— 单测挂了也要能看到 App 壳自己的编译日志，
-  # 否则永远分不清是框架编不过还是壳编不过。
-  unsigned-ipa:
-    name: iOS / 未签名 IPA
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - name: XcodeGen
-        run: brew install xcodegen && xcodegen generate
-      - name: Probe SDKs
-        continue-on-error: true
-        run: |
-          xcodebuild -project RelayLink.xcodeproj -showdestinations -scheme RelayLinkApp | head -40 || true
-          xcodebuild -showsdks | grep -iE 'iphoneos|simulator'
-      - name: Build unsigned .app
-        run: |
-          xcodebuild build \
-            -project RelayLink.xcodeproj \
-            -scheme RelayLinkApp \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            CODE_SIGN_ENTITLEMENTS=""
-      - name: Package Payload
-        run: |
-          mkdir -p out/Payload
-          cp -R build/Build/Products/Release-iphoneos/RelayLinkApp.app out/Payload/
-          cd out && zip -qry RelayLink-unsigned.ipa Payload
-      - uses: actions/upload-artifact@v4
-        with:
-          name: RelayLink-unsigned-ipa
-          path: out/RelayLink-unsigned.ipa
-          if-no-files-found: error
-      # 编译失败时也把日志捞出来，省一轮猜。
-      - name: Upload build logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: RelayLink-build-logs
-          path: |
-            build/Logs
-            build/Build/Products
-          if-no-files-found: ignore
+
+  # 未签名 IPA 作业已裁掉：它与 signed-ipa 编译同一份代码，纯重复烧 macOS 额度。
+  # 需要未签名包时用 signed-ipa 的产物去掉 _CodeSignature 即可。
 
   # 签名版：只在手动触发时跑，走 ios-signing environment 拿证书与描述文件。
   # 产物是 Ad Hoc IPA，装之前手机必须在描述文件的 ProvisionedDevices 里。
