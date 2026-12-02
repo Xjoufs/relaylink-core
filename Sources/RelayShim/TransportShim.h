@@ -52,6 +52,10 @@ FOUNDATION_EXPORT id RLXCreateEndpointNamedThree(id client, NSString *selectorNa
 /// 某个类里名字包含给定关键字的实例方法名（只用于报错定位）。
 FOUNDATION_EXPORT NSArray<NSString *> *RLXInstanceMethodNames(NSString *className, NSArray<NSString *> *needles);
 
+/// 把一个类的全部方法（类方法 + 实例方法）连同 type encoding 摊平成多行文本，
+/// 用于在系统升级后一次性看清方法签名到底变成什么样。每行形如 `- foo:bar: @24@0:8@16@24`。
+FOUNDATION_EXPORT NSString *RLXClassMethodCensus(NSString *className, NSUInteger methodLimit);
+
 NS_ASSUME_NONNULL_END
 
 #endif

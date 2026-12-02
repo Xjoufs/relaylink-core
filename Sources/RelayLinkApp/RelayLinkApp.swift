@@ -69,7 +69,8 @@ final class InjectionModel: ObservableObject {
         // 不依赖 syslog 是否抓得到。
         if let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
             let url = dir.appendingPathComponent("diagnostic.txt")
-            let body = ([text] + lines.suffix(20)).joined(separator: "\n")
+            // 400 行：失败时要连类的方法清单一起带回来，20 行不够。
+            let body = ([text] + lines.suffix(400)).joined(separator: "\n")
             try? body.write(to: url, atomically: true, encoding: .utf8)
         }
     }
@@ -112,6 +113,7 @@ final class InjectionModel: ObservableObject {
             }
         } catch {
             note("挂载失败：\(error)")
+            note(VirtualAccessory.methodCensus())
             running = false
         }
     }

@@ -110,8 +110,12 @@ public enum ContractValidator {
         let actual = ObjCTypeEncoding.tokens(String(cString: raw))
         let expected = contract.expectedTokens
 
+        // 只比对参数，不比返回值：iOS 27 把 processIncomingData:forEndpointWithUUID: 的
+        // 返回值从 void 改成了 BOOL（实测 "v@:@@" → "B@:@@"）。返回值类型不影响参数传递
+        // 的 ABI，且 shim 里调用后一律返回 YES、从不看真实返回值，所以它不构成兼容风险；
+        // 参数个数或类型一变就会真的把寄存器读错，那一层必须严格拦住。
         guard actual.count == expected.count,
-              zip(actual, expected).allSatisfy({ family($0) == family($1) })
+              zip(actual, expected).dropFirst().allSatisfy({ family($0) == family($1) })
         else {
             throw BridgeError.contractViolated(
                 selector: contract.selector,
@@ -152,6 +156,22 @@ public final class VirtualAccessory {
         let found = RLXClassNamesContaining(needles) as? [String] ?? []
         return Array(found.sorted().prefix(40))
     }
+    /// 失败现场：把候选类的方法清单（含 type encoding）摊平成文本，直接进诊断文件。
+    /// 系统换代时方法名和签名会变，与其猜，不如把整张表带回来。
+    public static func methodCensus(
+        needles: [String] = ["ACC", "Transport"],
+        classLimit: Int = 2,
+        methodLimit: UInt = 140
+    ) -> String {
+        let all = classCensus(needles)
+        let ordered = all.filter { $0.contains("Transport") } + all.filter { !$0.contains("Transport") }
+        let picked = ordered.prefix(classLimit)
+        guard !picked.isEmpty else {
+            return "（没有类名包含 \(needles.joined(separator: "/"))）"
+        }
+        return picked.map { RLXClassMethodCensus($0, methodLimit) }.joined(separator: "\n")
+    }
+
     public let connectionIdentifier: String
     /// 实际解析到的类名（iOS 换代后可能与 ACCTransportClient 不同）。
     public let resolvedClassName: String

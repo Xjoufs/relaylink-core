@@ -107,8 +107,7 @@ id RLXCreateEndpointNamedThree(id client, NSString *selectorName,
         client, selector, transportType, protocolIdentifier, identifier);
 }
 
-NSArray<NSString *> *RLXInstanceMethodNames(NSString *className, NSArray<NSString *> *needles) {
-    NSMutableArray<NSString *> *out = [NSMutableArray array];
+NSArray<NSString *> *RLXInstanceMethodNames(NSString *className, NSArray<NSString *> *needles) {    NSMutableArray<NSString *> *out = [NSMutableArray array];
     Class cls = NSClassFromString(className);
     if (cls == Nil) { return out; }
     unsigned int count = 0;
@@ -127,5 +126,32 @@ NSArray<NSString *> *RLXInstanceMethodNames(NSString *className, NSArray<NSStrin
         }
     }
     free(methods);
+    return out;
+}
+
+NSString *RLXClassMethodCensus(NSString *className, NSUInteger methodLimit) {
+    Class cls = NSClassFromString(className);
+    if (cls == Nil) {
+        return [NSString stringWithFormat:@"(类 %@ 不存在)", className];
+    }
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"### %@\n", className];
+    NSUInteger budget = methodLimit;
+    // 先类方法，再实例方法；两条路径都可能藏着建端点的入口。
+    Class carriers[2] = { object_getClass(cls), cls };
+    const char *marks[2] = { "+", "-" };
+    for (int pass = 0; pass < 2; pass++) {
+        unsigned int count = 0;
+        Method *methods = class_copyMethodList(carriers[pass], &count);
+        if (methods == NULL) { continue; }
+        for (unsigned int i = 0; i < count && budget > 0; i++, budget--) {
+            const char *rawName = sel_getName(method_getName(methods[i]));
+            const char *rawTypes = method_getTypeEncoding(methods[i]);
+            NSString *name = rawName ? [NSString stringWithUTF8String:rawName] : @"?";
+            NSString *types = rawTypes ? [NSString stringWithUTF8String:rawTypes] : @"?";
+            [out appendFormat:@"%s %@ %@\n", marks[pass], name, types];
+        }
+        free(methods);
+    }
     return out;
 }
