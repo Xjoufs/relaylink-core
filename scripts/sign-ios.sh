@@ -137,22 +137,8 @@ mkdir -p "$PROFILE_DIR"
 cp "$TMP/profile.mobileprovision" "$PROFILE_DIR/$PROFILE_UUID.mobileprovision"
 
 # ---------- 5. 归档 ----------
-METHOD=release-testing
-xcodebuild -help 2>&1 | grep -q 'release-testing' || METHOD=ad-hoc
-python3 - "$TMP" "$PROFILE_UUID" "$METHOD" <<'PY'
-import os, pathlib, plistlib, sys
-tmp, uuid, method = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-opts = {
-    "method": method,
-    "destination": "export",
-    "signingStyle": "manual",
-    "teamID": os.environ["APPLE_TEAM_ID"],
-    "provisioningProfiles": {os.environ["IOS_BUNDLE_ID"]: uuid},
-    "stripSwiftSymbols": True,
-    "thinning": "<none>",
-}
-(tmp / "ExportOptions.plist").write_bytes(plistlib.dumps(opts))
-PY
+# 归档阶段按描述文件手动签名；IPA 由本脚本自己打包（不走 exportArchive）。
+METHOD=ad-hoc
 
 # 描述文件只能挂在 App 这个 target 上：框架 target 一旦拿到 PROVISIONING_PROFILE_SPECIFIER
 # 就会报 "does not support provisioning profiles"，所以走 per-target 的 xcconfig。
@@ -174,19 +160,26 @@ xcodebuild -project RelayLink.xcodeproj -scheme RelayLinkApp -configuration Rele
   OTHER_CODE_SIGN_FLAGS="--keychain $KEYCHAIN" archive
 set +x
 
-xcodebuild -exportArchive -archivePath "$TMP/RelayLink.xcarchive" \
-  -exportPath "$TMP/export" -exportOptionsPlist "$TMP/ExportOptions.plist"
+# ---------- 6. 打包 ----------
+# 不用 xcodebuild -exportArchive：它在导出阶段会把内嵌框架也当成需要描述文件的 target，
+# 报 "RelayLink.framework does not support provisioning profiles"。归档产物里 App 已经
+# 按指定描述文件签好，这里直接按 IPA 结构打包，效果与 Ad Hoc 导出等价，且结果可逐项自检。
+APP_IN_ARCHIVE="$TMP/RelayLink.xcarchive/Products/Applications/RelayLinkApp.app"
+[[ -d "$APP_IN_ARCHIVE" ]] || fail "归档里没有 RelayLinkApp.app"
 
-IPA="$TMP/export/RelayLinkApp.ipa"
-[[ -f "$IPA" ]] || IPA="$(ls "$TMP"/export/*.ipa | head -n1)"
-[[ -f "$IPA" ]] || fail "导出没有产生 ipa"
-
-# ---------- 6. 自检 ----------
+rm -rf "$TMP/Payload" "$TMP/stage"
+mkdir -p "$TMP/Payload" "$TMP/stage"
+cp -R "$APP_IN_ARCHIVE" "$TMP/Payload/"
+IPA="$TMP/RelayLink.ipa"
+( cd "$TMP" && /usr/bin/zip -qry "$IPA" Payload )
 unzip -q "$IPA" -d "$TMP/extracted"
+
+# ---------- 7. 自检 ----------
 APP="$(find "$TMP/extracted/Payload" -maxdepth 1 -name '*.app' | head -n1)"
+[[ -n "$APP" ]] || fail "IPA 里没有 .app"
 codesign --verify --deep --strict "$APP" || fail "签名校验失败"
 cmp -s "$APP/embedded.mobileprovision" "$TMP/profile.mobileprovision" || fail "内嵌描述文件与预期不一致"
-python3 - "$APP" <<'PY'
+python3 - "$APP" "$IDENTITY" <<'PY'
 import os, pathlib, plistlib, subprocess, sys
 app = pathlib.Path(sys.argv[1])
 info = plistlib.loads((app / "Info.plist").read_bytes())
@@ -196,7 +189,17 @@ raw = subprocess.run(["codesign", "-d", "--entitlements", ":-", str(app)],
                      capture_output=True).stdout
 ent = plistlib.loads(raw)
 if ent.get("get-task-allow", False):
-    raise SystemExit("ERROR: 导出产物带 get-task-allow，成了开发签名")
+    raise SystemExit("ERROR: 产物带 get-task-allow，成了开发签名")
+want = os.environ["APPLE_TEAM_ID"] + "." + os.environ["IOS_BUNDLE_ID"]
+if ent.get("application-identifier") != want:
+    raise SystemExit("ERROR: application-identifier=%r 期望 %r"
+                     % (ent.get("application-identifier"), want))
+# 主线代码必须由同一张分发证书签，不能是临时签名
+out = subprocess.run(["codesign", "-dvv", str(app)], capture_output=True, text=True).stderr
+auth = [l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("Authority=")]
+print("签名链: " + " <- ".join(auth))
+if not auth or "Apple Distribution" not in auth[0]:
+    raise SystemExit("ERROR: 签名主体不是 Apple Distribution: %r" % auth)
 print("产物自检 OK: " + info["CFBundleIdentifier"] + " " + info.get("CFBundleShortVersionString", "?"))
 PY
 
