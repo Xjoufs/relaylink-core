@@ -279,6 +279,9 @@ public final class VirtualAccessory {
     /// 必须在 attachEndpoint 之前设置；之后不再变更，所以按不可变闭包使用。
     public var onOutbound: (@Sendable (Data) -> Void)?
 
+    /// 建端点过程的可选进度回调（后台线程调用，实现方自己保证线程安全）。
+    public var onTrace: (@Sendable (String) -> Void)?
+
     /// 交给框架的那个 block 必须活到端点销毁，否则是悬垂栈 block。
     private var outboundHandler: Any?
 
@@ -313,6 +316,7 @@ public final class VirtualAccessory {
                 for (transport, proto) in candidates {
                     for publish in [false, true] {
                         let trial = UUID().uuidString
+                        onTrace?("try handle=\(handle.prefix(8)) t=\(transport) p=\(proto) pub=\(publish ? 1 : 0)")
                         let created = RLXCreateEndpointPublishing(client,
                                                                   transport,
                                                                   proto,
@@ -321,6 +325,7 @@ public final class VirtualAccessory {
                                                                   handle,
                                                                   publish)
                         let now = RLXEndpointUUIDs(client, handle) as? [String] ?? []
+                        onTrace?("  -> created=\(created == nil ? "nil" : "obj") endpoints=\(now.count)")
                         if created != nil || now.contains(where: {
                             $0.caseInsensitiveCompare(trial) == .orderedSame
                         }) {

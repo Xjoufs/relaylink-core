@@ -35,6 +35,32 @@ final class AccessoryHandle: @unchecked Sendable {
         try? accessory.deliver(bytes)
     }
 
+    /// 挂载放到后台线程做：XPC 的回复可能派回主队列，主线程阻塞等它就互等死。
+    func attach() throws -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return try accessory.attachEndpoint()
+    }
+
+    /// 进度落盘（后台线程可调）。诊断时用它看卡在第几次尝试上。
+    static func trace(_ line: String) {
+        traceLock.lock()
+        defer { traceLock.unlock() }
+        guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let url = dir.appendingPathComponent("trace.txt")
+        let stamp = String(format: "%.3f ", Date().timeIntervalSince1970)
+        if let data = (stamp + line + "\n").data(using: .utf8) {
+            if let handle = try? FileHandle(forWritingTo: url) {
+                handle.seekToEndOfFile()
+                handle.write(data)
+                try? handle.close()
+            } else {
+                try? data.write(to: url)
+            }
+        }
+    }
+    private static let traceLock = NSLock()
+
     func detach() {
         lock.lock()
         defer { lock.unlock() }
@@ -75,7 +101,7 @@ final class InjectionModel: ObservableObject {
         }
     }
 
-    func start() {
+    func start() async {
         guard !running else { return }
         do {
             // 先把这类的方法签名落到文件里再动手：万一下面的调用把进程打崩，
@@ -92,7 +118,10 @@ final class InjectionModel: ObservableObject {
                 let bytes = [UInt8](payload)
                 Task { _ = await channel.ingest(bytes) }
             }
-            _ = try accessory.attachEndpoint()
+            accessory.onTrace = { line in AccessoryHandle.trace(line) }
+            note("开始建端点…")
+            let endpointID = try await Task.detached { [handle] in try handle.attach() }.value
+            note("建端点返回：\(endpointID)")
             self.handle = handle
             self.channel = channel
             running = true
@@ -210,7 +239,7 @@ struct ContentView: View {
             }
 
             HStack(spacing: 12) {
-                Button("挂载并开始") { model.start() }
+                Button("挂载并开始") { Task { await model.start() } }
                     .buttonStyle(.borderedProminent)
                     .disabled(model.running)
                 Button("停止") { model.stop() }
