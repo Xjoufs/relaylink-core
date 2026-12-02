@@ -234,15 +234,24 @@ public final class VirtualAccessory {
         // iOS 27 起建端点变成六参形态（多 andDataOutHandler: 与 publishConnection:）。
         // 先试它；不存在再退回旧的三/四参形态。
         if RLXInstanceRespondsTo(client, Self.publishingEndpointSelector) {
-            guard RLXCreateEndpointPublishing(client,
-                                              UInt32(contract.transportType),
-                                              UInt32(contract.protocolIdentifier),
-                                              identifier,
-                                              nil,
-                                              connectionIdentifier,
-                                              true) != nil
-            else {
-                throw BridgeError.invocationFailed("createEndpoint(publishing)")
+            // publishConnection 传 YES/NO 都试一次：实测返回值是 BOOL，语义未知，
+            // 而类里另有一条 publishConnectionWithUUID: 说明"发布"也可能是独立步骤。
+            var created: AnyObject?
+            for publish in [true, false] {
+                created = RLXCreateEndpointPublishing(client,
+                                                      UInt32(contract.transportType),
+                                                      UInt32(contract.protocolIdentifier),
+                                                      identifier,
+                                                      nil,
+                                                      connectionIdentifier,
+                                                      publish)
+                if created != nil { break }
+            }
+            guard created != nil else {
+                throw BridgeError.invocationFailed(
+                    "createEndpoint(publishing) nil; t=\(contract.transportType) "
+                    + "p=\(contract.protocolIdentifier) conn=\(connectionIdentifier) id=\(identifier)"
+                )
             }
             endpointIdentifier = identifier
             return identifier

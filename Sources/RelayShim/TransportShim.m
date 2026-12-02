@@ -165,7 +165,14 @@ id _Nullable RLXCreateEndpointPublishing(id client,
     SEL selector = NSSelectorFromString(
         @"createEndpointWithTransportType:andProtocol:andIdentifier:andDataOutHandler:forConnectionWithUUID:publishConnection:");
     if (![client respondsToSelector:selector]) { return nil; }
-    // 六个参数全走通用寄存器 + 栈，顺序错一位就会读到别的对象，所以这里不做任何"省略中间参数"的尝试。
-    return ((id (*)(id, SEL, unsigned int, unsigned int, id, id, id, BOOL))(void (*)(void))objc_msgSend)(
-        client, selector, transportType, protocolIdentifier, identifier, dataOutHandler, connectionUUID, publishConnection);
+    // 实测 encoding：@52@0:8i16i20@24@?32@40B48
+    //   返回 id；两个 int；identifier:NSString；dataOutHandler:block；connectionUUID:NSString；publish:BOOL
+    // 注意 dataOutHandler 是 code block，传 nil 很可能被直接拒绝（返回 nil 而不是抛错），
+    // 所以调用方没给的时候兜一个空实现。
+    if (dataOutHandler == nil) {
+        static void (^noop)(id) = ^(id payload) { (void)payload; };
+        dataOutHandler = noop;
+    }
+    return ((id (*)(id, SEL, int, int, id, id, id, BOOL))(void (*)(void))objc_msgSend)(
+        client, selector, (int)transportType, (int)protocolIdentifier, identifier, dataOutHandler, connectionUUID, publishConnection);
 }
