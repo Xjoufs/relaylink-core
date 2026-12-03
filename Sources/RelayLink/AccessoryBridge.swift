@@ -336,13 +336,13 @@ public final class VirtualAccessory {
                             // 系统侧要看到这个配件，连接得先发布；发布失败只记录，不阻断。
                             onTrace?("publish conn=\(handle.prefix(8)) -> \(RLXPublishConnection(client, handle))")
                             let props = RLXConnectionProperties(client, handle) ?? "nil"
-                            let info = RLXAccessoryInfo(client, handle) ?? "nil"
+                            let connectionInfo = RLXAccessoryInfo(client, handle) ?? "nil"
                             onTrace?("props=\(props.prefix(300))")
-                            onTrace?("accessory=\(info.prefix(300))")
+                            onTrace?("accessory=\(connectionInfo.prefix(300))")
                             RLXLaunchServer(client)
                             // 端点建好了还不够：宿主会先来问"这是个什么配件"，
                             // 之前 accessoryInfo 全是 <null>，于是没人跟我们说话。
-                            let info: NSDictionary = [
+                            let accessoryInfo: NSDictionary = [
                                 "Name": "RelayLink Lab",
                                 "Model": "RL-1",
                                 "Manufacturer": "RelayLink",
@@ -351,7 +351,7 @@ public final class VirtualAccessory {
                                 "HardwareVersion": "1.0",
                                 "PPID": ["RelayLink Lab", "RL-1", "RelayLink"],
                             ]
-                            let registered = RLXSetAccessoryInfo(client, info, trial)
+                            let registered = RLXSetAccessoryInfo(client, accessoryInfo, trial)
                             onTrace?("setAccessoryInfo -> \(registered)")
                             let after = RLXAccessoryInfoForEndpoint(client, trial) ?? "nil"
                             onTrace?("endpoint accessory=\(after.prefix(300))")
