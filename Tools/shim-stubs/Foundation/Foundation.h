@@ -85,6 +85,13 @@ typedef struct {
 - (NSUInteger)count;
 @end
 
+@interface NSMutableDictionary<__covariant KeyType, __covariant ObjectType>
+    : NSDictionary<KeyType, ObjectType>
++ (instancetype)dictionary;
+- (void)setObject:(ObjectType)object forKey:(KeyType)key;
+- (void)removeAllObjects;
+@end
+
 @interface NSException : NSObject
 @property (readonly, copy) NSString *name;
 @property (readonly, copy) NSString *reason;

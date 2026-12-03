@@ -4,8 +4,11 @@
 static NSMutableDictionary<NSString *, id> *RLXHandlerStore(void)
 {
     static NSMutableDictionary<NSString *, id> *store = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ store = [NSMutableDictionary dictionary]; });
+    @synchronized ([NSMutableDictionary class]) {
+        if (store == nil) {
+            store = [NSMutableDictionary dictionary];
+        }
+    }
     return store;
 }
 
