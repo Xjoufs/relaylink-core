@@ -40,17 +40,17 @@ FOUNDATION_EXPORT void RLXDestroyEndpoint(id client, NSString *endpointIdentifie
 FOUNDATION_EXPORT void RLXDestroyConnection(id client, NSString *connectionIdentifier);
 
 /// 把运行时里名字包含给定关键字之一的类名列出来。iOS 版本变动时用它定位私有类的新名字。
-FOUNDATION_EXPORT NSArray<NSString *> *RLXClassNamesContaining(NSArray<NSString *> *needles);
+FOUNDATION_EXPORT NSArray<NSString *> * _Nullable RLXClassNamesContaining(NSArray<NSString *> *needles);
 
 /// 类上是否存在该实例方法（用于在不同 iOS 版本间挑 selector 形态）。
 FOUNDATION_EXPORT BOOL RLXInstanceRespondsTo(id object, NSString *selectorName);
 
 /// 建端点的三种调用形态：4 个参数 / 3 个参数，selector 名由调用方给。
-FOUNDATION_EXPORT id RLXCreateEndpointNamed(id client, NSString *selectorName,
+FOUNDATION_EXPORT id _Nullable RLXCreateEndpointNamed(id client, NSString *selectorName,
                                             unsigned transportType, unsigned protocolIdentifier,
                                             NSString *identifier, id connection);
 
-FOUNDATION_EXPORT id RLXCreateEndpointNamedThree(id client, NSString *selectorName,
+FOUNDATION_EXPORT id _Nullable RLXCreateEndpointNamedThree(id client, NSString *selectorName,
                                                  unsigned transportType, unsigned protocolIdentifier,
                                                  NSString *identifier);
 
@@ -111,11 +111,11 @@ FOUNDATION_EXPORT id _Nullable RLXCreateEndpointPublishing(id client,
                                                           BOOL publishConnection);
 
 /// 某个类里名字包含给定关键字的实例方法名（只用于报错定位）。
-FOUNDATION_EXPORT NSArray<NSString *> *RLXInstanceMethodNames(NSString *className, NSArray<NSString *> *needles);
+FOUNDATION_EXPORT NSArray<NSString *> * _Nullable RLXInstanceMethodNames(NSString *className, NSArray<NSString *> *needles);
 
 /// 把一个类的全部方法（类方法 + 实例方法）连同 type encoding 摊平成多行文本，
 /// 用于在系统升级后一次性看清方法签名到底变成什么样。每行形如 `- foo:bar: @24@0:8@16@24`。
-FOUNDATION_EXPORT NSString *RLXClassMethodCensus(NSString *className, NSUInteger methodLimit);
+FOUNDATION_EXPORT NSString * _Nullable RLXClassMethodCensus(NSString *className, NSUInteger methodLimit);
 
 NS_ASSUME_NONNULL_END
 

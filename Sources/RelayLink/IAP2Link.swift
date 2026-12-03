@@ -121,6 +121,8 @@ public struct IAP2Message: Equatable, Sendable {
     /// 控制参数：2 字节长度（含 4 字节头）+ 2 字节编号 + 数据。
     public static func parameter(_ identifier: UInt16, _ data: [UInt8]) -> [UInt8] {
         let total = data.count + 4
+        // 两字节长度会被静默截断，产出自相矛盾的头；宁可不发。
+        guard total <= 0xFFFF, total <= IAP2Message.maximumLength else { return [] }
         return [
             UInt8((total >> 8) & 0xFF), UInt8(total & 0xFF),
             UInt8((identifier >> 8) & 0xFF), UInt8(identifier & 0xFF),
@@ -159,13 +161,15 @@ public final class IAP2Link: @unchecked Sendable {
     private var sequence: UInt8 = 0
     private var peerSequence: UInt8 = 0
     private var controlSession: UInt8 = 1
+    /// 默认重传间隔与未确认分片上限（背压用，同时保证 ack 跨度判定有意义）。
+    public static let defaultRetransmitSeconds: Double = 2.0
+    public static let maxPendingChunks = 100
     private var maximumPacket = IAP2Packet.maximumLength
-    private var retransmitSeconds: Double = 2.0
+    private var retransmitSeconds: Double = IAP2Link.defaultRetransmitSeconds
 
     private var synSequence: UInt8?
     /// 已经替对端发过 SYN|ACK 并因此推进过序号：此后不能再把序号倒回 SYN 那个值，
     /// 否则同一个序号会发给两个不同的包，对端按"重复包"丢弃数据。
-    private var synAckConsumedSequence = false
     /// 连续乱序次数：对端的 ack 语义一旦和我们的假设不符，就成了每包都走 else 的黑洞，
     /// 必须能升级成失败让上层重来，而不是无限吞包。
     private var outOfOrderCount = 0
@@ -205,8 +209,14 @@ public final class IAP2Link: @unchecked Sendable {
     public func startHandshake(now: Date = Date()) {
         locked {
             // .reset 也必须能重来，否则收到对端 RST 之后这条链路就是死的。
-            guard _phase == .idle || _phase == .failed || _phase == .reset else { return }
+            guard _phase == .idle || _phase == .failed || _phase == .reset else {
+                emit("链路已在 \(_phase)，忽略重复握手")
+                return
+            }
             synAttempts = 0
+            outOfOrderCount = 0
+            maximumPacket = IAP2Packet.maximumLength
+            retransmitSeconds = IAP2Link.defaultRetransmitSeconds
             rxBuffer.removeAll()
             messageBuffer.removeAll()
             pendingChunks.removeAll()
@@ -234,8 +244,9 @@ public final class IAP2Link: @unchecked Sendable {
             lastSynAck.removeAll()
             lastSynAckAt = nil
             synAttempts = 0
-            synAckConsumedSequence = false
             outOfOrderCount = 0
+            // 不清掉的话，上一会话的 SYN|ACK 还能通过确认号校验。
+            synSequence = nil
             if wasLive {
                 let packet = IAP2Packet(
                     flags: IAP2Flags.rst.rawValue,
@@ -300,9 +311,15 @@ public final class IAP2Link: @unchecked Sendable {
         // 数据只在线路已建立时处理：残留包不能把消息层喂脏。
         guard _phase == .established else { return }
         if packet.flags & IAP2Flags.ack.rawValue != 0 {
-            acknowledgeUpTo(packet.acknowledgement, hasPayload: !packet.payload.isEmpty)
+            acknowledgeUpTo(packet.acknowledgement)
         }
         guard !packet.payload.isEmpty, packet.flags & IAP2Flags.eak.rawValue == 0 else { return }
+        // 已收过的重复包（本方 ACK 丢失导致对端重传）不是乱序，补一个 ACK 就够；
+        // 混进乱序计数会让正常的重传把链路判死。
+        if packet.sequence == peerSequence {
+            acknowledge()
+            return
+        }
         let expected = peerSequence &+ 1
         guard packet.sequence == expected else {
             outOfOrderCount += 1
@@ -325,11 +342,14 @@ public final class IAP2Link: @unchecked Sendable {
     }
 
     /// 累计确认：ack 表示"该序号及之前都收到了"，按距离删，而不是等值删。
-    private func acknowledgeUpTo(_ ack: UInt8, hasPayload _: Bool) {
-        guard let base = pendingChunks.first?.sequence else { return }
+    private func acknowledgeUpTo(_ ack: UInt8) {
+        guard let base = pendingChunks.first?.sequence,
+              let last = pendingChunks.last?.sequence else { return }
+        // 合法范围只看"已发未确认"的跨度：未确认片数可以超过 127，
+        // 用固定的 0x80 魔数判断会把合法 ack 全丢掉，队列永远排不空。
+        let span = Int((last &- base) & 0xFF)
         let ahead = Int((ack &- base) & 0xFF)
-        // 距离过半说明是过期/伪造的 ack（或回绕到很后面），不认。
-        guard ahead < 0x80 else { return }
+        guard ahead <= span else { return }
         pendingChunks.removeAll { item in
             Int((item.sequence &- base) & 0xFF) <= ahead
         }
@@ -339,6 +359,12 @@ public final class IAP2Link: @unchecked Sendable {
         let isAck = packet.flags & IAP2Flags.ack.rawValue != 0
         let payload = packet.payload
         if isAck {
+            // 只有我们自己发过 SYN 才接受 SYN|ACK：迟到的旧包会把链路从
+            // idle/reset/failed 直接推成 established，之后 startHandshake 还会被拒。
+            guard _phase == .synSent else {
+                emit("非握手期收到 SYN|ACK，丢弃")
+                return
+            }
             guard payload.count >= 10 else {
                 emit("SYN|ACK 负载太短：\(payload.count)B")
                 return
@@ -367,8 +393,11 @@ public final class IAP2Link: @unchecked Sendable {
             }
             maximumPacket = min(maxSize, IAP2Packet.maximumLength)
             retransmitSeconds = max(Double(retryMs) / 1000.0, 0.1)
-            peerSequence = packet.sequence
-            if let synSequence, !synAckConsumedSequence { sequence = synSequence }
+            // 序号只允许单调前进：这里回退会让新分片复用还挂在队列里的序号，
+            // 对端按重复包丢弃、我们却把它当已确认删掉，消息层会静默丢片。
+            if (packet.sequence &- peerSequence) & 0xFF < 0x80 {
+                peerSequence = packet.sequence
+            }
             outOfOrderCount = 0
             _phase = .established
             emit("链路建立 max=\(maximumPacket) 重传=\(Int(retransmitSeconds * 1000))ms")
@@ -395,7 +424,6 @@ public final class IAP2Link: @unchecked Sendable {
         let maxSize = payload.count >= 4 ? min(Int(payload[2]) << 8 | Int(payload[3]), IAP2Packet.maximumLength) : IAP2Packet.maximumLength
         maximumPacket = max(11, maxSize)
         sequence = sequence &+ 1
-        synAckConsumedSequence = true
         let reply = IAP2Packet(flags: IAP2Flags.syn.rawValue | IAP2Flags.ack.rawValue,
                                sequence: sequence,
                                acknowledgement: peerSequence,
@@ -448,6 +476,12 @@ public final class IAP2Link: @unchecked Sendable {
                 return
             }
             let chunkLimit = max(1, maximumPacket - IAP2Packet.overhead)
+            let chunkCount = (raw.count + chunkLimit - 1) / chunkLimit
+            // 背压：未确认片数封顶，否则 outbound 会无界堆积，ack 跨度判定也失去意义。
+            guard pendingChunks.count + chunkCount <= IAP2Link.maxPendingChunks else {
+                emit("未确认分片 \(pendingChunks.count) 片，背压拒发 0x\(String(message.identifier, radix: 16))")
+                return
+            }
             var offset = 0
             while offset < raw.count {
                 let end = min(offset + chunkLimit, raw.count)
@@ -506,10 +540,16 @@ public final class IAP2Link: @unchecked Sendable {
                 // 只丢这一片会让后续字节被误判成消息头。所以整条链路判失败，让上层重建。
                 emit("分片重发 \(maxDataAttempts) 次未确认（\(giveUp.count) 片），放弃整条链路")
                 pendingChunks.removeAll()
+                // 先告诉对端再判死，否则它会一直等一个永远不来的分片。
+                let rst = IAP2Packet(flags: IAP2Flags.rst.rawValue,
+                                     sequence: sequence,
+                                     acknowledgement: peerSequence,
+                                     session: 0)
                 _phase = .failed
+                sendBytes(rst.encode())
                 return
             }
-            for item in retransmit where !giveUp.contains(item.sequence) {
+            for item in retransmit {
                 writePacket(chunk: item.chunk, sequence: item.sequence)
             }
         }

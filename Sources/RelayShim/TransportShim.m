@@ -104,8 +104,9 @@ BOOL RLXProcessIncomingData(id client, NSData *data, NSString *endpointIdentifie
     @try {
         SEL selector = NSSelectorFromString(@"processIncomingData:forEndpointWithUUID:");
         if (![client respondsToSelector:selector]) { return NO; }
-        ((RLXBoolTwoArg)(void (*)(void))objc_msgSend)(client, selector, data, endpointIdentifier);
-        return YES;
+        // 返回值是真的 BOOL（真机编码 B32@0:8@16@24），照实透传：
+        // 恒返回 YES 会让上游把"送达失败"记成 accepted=true。
+        return ((RLXBoolTwoArg)(void (*)(void))objc_msgSend)(client, selector, data, endpointIdentifier);
     } @catch (NSException *exception) {
         NSLog(@"[RelayShim] RLXProcessIncomingData 抛了 %@: %@", exception.name, exception.reason);
         return NO;
@@ -125,8 +126,14 @@ void RLXDestroyEndpoint(id client, NSString *endpointIdentifier) {
 void RLXDestroyConnection(id client, NSString *connectionIdentifier) {
     @try {
         SEL selector = NSSelectorFromString(@"destroyConnectionWithUUID:");
-        if (![client respondsToSelector:selector]) { return; }
-        ((RLXVoidOneArg)(void (*)(void))objc_msgSend)(client, selector, connectionIdentifier);
+        if ([client respondsToSelector:selector]) {
+            ((RLXVoidOneArg)(void (*)(void))objc_msgSend)(client, selector, connectionIdentifier);
+        }
+        if (connectionIdentifier != nil) {
+            @synchronized (RLXHandlerStore()) {
+                [RLXHandlerStore() removeObjectForKey:connectionIdentifier];
+            }
+        }
     } @catch (NSException *exception) {
         NSLog(@"[RelayShim] RLXDestroyConnection 抛了 %@: %@", exception.name, exception.reason);
     }
@@ -280,6 +287,14 @@ id _Nullable RLXCreateEndpointPublishing(id client,
     // 关键：block 必须 heap 化。Swift 传进来的闭包桥接成 block 后可能还是栈上的，
     // 框架若只存指针，函数返回后就是悬垂指针 —— 表现为 handlers 为空、宿主永远不回数据。
     void (^handler)(NSString *, NSString *, NSData *) = [dataOutHandler copy];
+    // 关键之二：copy 出来的堆 block 只有局部强引用的话，本函数返回就被 ARC 释放，
+    // 而框架按 assign 语义保存指针 —— 第一次回调就是野指针。所以按连接号常驻登记。
+    if (handler != nil) {
+        NSString *storeKey = connectionUUID ?: @"?";
+        @synchronized (RLXHandlerStore()) {
+            [RLXHandlerStore() setObject:handler forKey:storeKey];
+        }
+    }
     return ((id (*)(id, SEL, int, int, id, id, id, BOOL))(void (*)(void))objc_msgSend)(
         client, selector, (int)transportType, (int)protocolIdentifier, identifier, handler, connectionUUID, publishConnection);
 

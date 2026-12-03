@@ -114,10 +114,9 @@ public enum ContractValidator {
         let actual = ObjCTypeEncoding.tokens(String(cString: raw))
         let expected = contract.expectedTokens
 
-        // 只比对参数，不比返回值：iOS 27 把 processIncomingData:forEndpointWithUUID: 的
-        // 返回值从 void 改成了 BOOL（实测 "v@:@@" → "B@:@@"）。返回值类型不影响参数传递
-        // 的 ABI，且 shim 里调用后一律返回 YES、从不看真实返回值，所以它不构成兼容风险；
-        // 参数个数或类型一变就会真的把寄存器读错，那一层必须严格拦住。
+        // 只比对参数，不比返回值：真机上 processIncomingData:forEndpointWithUUID: 的
+        // 编码是 "B@:@@@"（BOOL），而契约表里记的是 "v@:@@"（void），两者会一直不一致。
+        // 返回值类型不影响参数传递的 ABI；参数个数或类型一变就会真把寄存器读错，那一层必须严格拦住。
         guard actual.count == expected.count,
               zip(actual, expected).dropFirst().allSatisfy({ family($0) == family($1) })
         else {
@@ -284,6 +283,10 @@ public final class VirtualAccessory {
 
     /// 交给框架的那个 block 必须活到端点销毁，否则是悬垂栈 block。
     private var outboundHandler: Any?
+    /// 成功建端点时顺手新建的那条连接（要留住对象，否则框架会把它当无主连接回收）。
+    private var freshConnection: String?
+    /// 方法表只在第一次成功时 dump 一次：每次成功都摊两份 200 条会把 trace 淹掉。
+    private var censusDumped = false
 
     public func attachEndpoint() throws -> String {
         let identifier = UUID().uuidString
@@ -296,8 +299,6 @@ public final class VirtualAccessory {
         // iOS 27 起建端点变成六参形态（多 andDataOutHandler: 与 publishConnection:）。
         // 先试它；不存在再退回旧的三/四参形态。
         if RLXInstanceRespondsTo(client, Self.publishingEndpointSelector) {
-            // 先记下这条连接现有的端点，用来判断"返回 nil 但其实建成了"这种情况。
-            let before = RLXEndpointUUIDs(client, connectionIdentifier) as? [String] ?? []
             // 框架可能给这条连接另外分配了 identifier（createConnection 的入参只是我们起的名字）。
             // 类里的 identifierForConnectionWithUUID: 说明两者确实不是一回事，所以两个都试。
             var handles: [String] = []
@@ -309,12 +310,16 @@ public final class VirtualAccessory {
             let freshIdent = UUID().uuidString
             if let fresh = RLXCreateConnection(client, 0, freshIdent) as? NSString {
                 let freshHandle = fresh as String
+                freshConnection = freshHandle
                 onTrace?("freshConn=\(freshHandle.prefix(8)) ident=\(freshIdent.prefix(8)) sameAsOld=\(freshHandle == connectionIdentifier)")
                 handles.insert(freshHandle, at: 0)
             } else {
                 onTrace?("freshConn=nil")
             }
             handles.append(connectionIdentifier)
+            // 去重：fresh 恰好等于旧 handle 时，同一个 handle 会被扫三遍（492→1476 次调用）。
+            var seenHandles = Set<String>()
+            handles = handles.filter { seenHandles.insert($0).inserted }
             // iOS 27 的 transportType / protocol 取值可能变了，所以按小范围扫一遍：
             // 先用契约里的值，再从 0..8 全组合补试；每次用新的 UUID，避免撞上"重复标识符"。
             var candidates: [(UInt32, UInt32)] = [(UInt32(contract.transportType), UInt32(contract.protocolIdentifier))]
@@ -331,7 +336,8 @@ public final class VirtualAccessory {
                         let trial = UUID().uuidString
                         // 必须在建之前取快照：拿别的键（connectionIdentifier）的快照来比，
                         // 只要历史上留过任何端点，第一个候选就会被判成功。
-                        let beforeCreate = RLXEndpointUUIDs(client, handle) as? [String] ?? []
+                        // nil（selector 不存在 / 调用抛错）必须当"未知"，不能当空数组。
+                        let beforeCreate = RLXEndpointUUIDs(client, handle) as? [String]
                         onTrace?("try handle=\(handle.prefix(8)) t=\(transport) p=\(proto) pub=\(publish ? 1 : 0)")
                         let created = RLXCreateEndpointPublishing(client,
                                                                   transport,
@@ -340,17 +346,22 @@ public final class VirtualAccessory {
                                                                   handler,
                                                                   handle,
                                                                   publish)
-                        let now = RLXEndpointUUIDs(client, handle) as? [String] ?? []
-                        onTrace?("  -> created=\(created == nil ? "nil" : "obj") endpoints=\(now.count)")
-                        // daemon 的端点键是"<connectionUUID>_<endpointUUID>"，不是裸 UUID；
-                        // 之前拿自己编的 trial 去调 setAccessoryInfo，daemon 直接回 didn't find endpointUUID。
-                        // 关键修正：`created != nil || !endpointKey.isEmpty` 恒成立（trial 永远非空），
-                        // 于是第一次失败就被当成成功，整个扫描从没真正跑过。
-                        // 判据改成"要么返回对象，要么枚举里真出现了端点"。
-                        let endpointKey = now.first ?? trial
-                        let added = now.filter { !beforeCreate.contains($0) }
+                        let now = RLXEndpointUUIDs(client, handle) as? [String]
+                        onTrace?("  -> created=\(created == nil ? "nil" : "obj") endpoints=\(now?.count.description ?? "nil")")
+                        // daemon 自己分配的端点 UUID 就是这里有值的那个字符串；拿不到就没有可用键。
+                        let createdString: String? = (created as? NSString).map { $0 as String }
+                        let added: [String] = {
+                            guard let beforeCreate, let now else { return [] }
+                            return now.filter { !beforeCreate.contains($0) }
+                        }()
                         onTrace?("  -> 新增端点 \(added.count) 个")
-                        if created != nil || !added.isEmpty {
+                        // 判据收紧：必须有 daemon 分配的端点 UUID 才能继续——
+                        // 回落到自己编的 trial 会让整条链路"成功"但一帧都到不了。
+                        guard let effectiveKey = createdString ?? now?.first else {
+                            continue
+                        }
+                        if !censusDumped {
+                            censusDumped = true
                             resolvedTransport = transport
                             resolvedProtocol = proto
                             resolvedConnectionHandle = handle
@@ -360,17 +371,8 @@ public final class VirtualAccessory {
                             // 发布之后再读一次，拿真正生效的那个键——所有按端点维度的调用都得用它。
                             let live = RLXEndpointUUIDs(client, handle) as? [String] ?? []
                             onTrace?("endpointUUIDs=\(live.prefix(3))")
-                            // daemon 的键是 "<connectionUUID>_<endpointUUID>"（syslog 里的 ACCEndpoint2_t 就是它）。
-                            // endpointUUIDs 给的是裸 UUID，必须自己拼上连接 UUID，否则 daemon 一律 didn't find。
-                            // endpointUUIDs 建完立刻读往往是空的；createEndpoint 的返回值本身就是
-                            // daemon 分配的端点 UUID（NSString），优先用它。
-                            let createdString: String? = {
-                                if let text = created as? NSString { return text as String }
-                                return nil
-                            }()
                             // 方法表已证实：processIncomingData / setAccessoryInfo 收的是**裸端点 UUID**
-                            // （createEndpoint 的返回值），拼接 "<conn>_<ep>" 是我加的错，daemon 会报 not owned。
-                            let effectiveKey: String = createdString ?? live.first ?? trial
+                            // （createEndpoint 的返回值）；键已经在上面的 guard 里定好了。
                             endpointIdentifier = effectiveKey
                             onTrace?("endpointKey=\(effectiveKey)")
                             // 新证据所需的映射查询：端点究竟挂在哪个连接、identifier 是什么。
@@ -412,8 +414,8 @@ public final class VirtualAccessory {
                             // 连接级写入只有两条有实测编码证据的路：addToDictionaryProperty 与
                             // setProperty。setAccessoryInfo:forConnectionWithUUID: 在本机方法表里
                             // 根本不存在（只有 forEndpoint 版本），所以不再尝试它。
-                            let added = RLXAddConnectionDictionaryProperty(client, "AccessoryInfo", connectionInfoDict, handle)
-                            onTrace?("addToDictionaryProperty(AccessoryInfo) -> \(added ? 1 : 0)")
+                            let writeAccepted = RLXAddConnectionDictionaryProperty(client, "AccessoryInfo", connectionInfoDict, handle)
+                            onTrace?("addToDictionaryProperty(AccessoryInfo) -> \(writeAccepted ? 1 : 0)（返回值不判成败）")
                             for (key, value) in connectionInfoDict {
                                 guard let key = key as? String, let value = value as? String else { continue }
                                 _ = RLXSetConnectionProperty(client, key, value, handle)
@@ -453,13 +455,13 @@ public final class VirtualAccessory {
                     }
                 }
             }
-            onTrace?("scan done before=\(before.count) handles=\(handles.count) candidates=\(candidates.count)")
+            onTrace?("scan done handles=\(handles.count) candidates=\(candidates.count)")
             for handle in handles.prefix(2) {
                 let mapped = RLXIdentifierForConnection(client, handle) ?? "nil"
                 onTrace?("  handle=\(handle.prefix(8)) ident=\(mapped.prefix(8)) endpoints=\((RLXEndpointUUIDs(client, handle) as? [String] ?? []).count)")
             }
             throw BridgeError.invocationFailed(
-                "createEndpoint 全组合都失败；conn=\(connectionIdentifier) handles=\(handles) before=\(before) "
+                "createEndpoint 全组合都失败；conn=\(connectionIdentifier) handles=\(handles) "
                 + "已试 \(handles.count * candidates.count * 2) 次（handle × transport 0…8 × protocol 0…8 × publish 0/1）"
             )
         }
@@ -521,8 +523,15 @@ public final class VirtualAccessory {
     public func detach() {
         if let endpointIdentifier {
             RLXDestroyEndpoint(client, endpointIdentifier)
+            self.endpointIdentifier = nil
+        }
+        if let freshConnection {
+            RLXDestroyConnection(client, freshConnection)
+            self.freshConnection = nil
         }
         RLXDestroyConnection(client, effectiveConnectionHandle)
+        // 断环：outboundHandler 存着 Swift 闭包，不清会一直指着旧 link。
+        outboundHandler = nil
     }
 }
 
