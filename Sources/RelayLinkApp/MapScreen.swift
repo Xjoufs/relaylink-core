@@ -25,7 +25,7 @@ struct ContentView: View {
         .ignoresSafeArea(edges: .top)
         // 打开就自动挂载：这是单用途工具，少一次点击就少一次来回。
         .task {
-            if !model.running { await model.start() }
+            if !model.running, !model.attaching { await model.start() }
         }
     }
 
@@ -115,7 +115,7 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(model.running)
+                .disabled(model.running || model.attaching)
 
                 Button {
                     model.stop()
@@ -123,7 +123,8 @@ struct ContentView: View {
                     Label("停止", systemImage: "stop.fill").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-                .disabled(!model.running)
+                // 挂载期间也要能停：扫参数要几百次框架调用，卡住时只能靠这个按钮。
+        .disabled(!model.running && !model.attaching)
             }
 
             Button {

@@ -214,6 +214,33 @@ public final class IAP2Link: @unchecked Sendable {
         }
     }
 
+    /// 原地复位：发 RST 通知对端，然后把自己恢复到可以重新握手的起点。
+    ///
+    /// 注意这里**不能**换对象：链路层的入站接线挂在创建时捕获的实例上，
+    /// 换新对象会让后续帧继续喂给旧实例，新实例永远收不到 SYN|ACK。
+    public func reset() {
+        locked {
+            let wasLive = _phase == .established || _phase == .synSent
+            _phase = .idle
+            rxBuffer.removeAll()
+            messageBuffer.removeAll()
+            pendingChunks.removeAll()
+            lastSynAck.removeAll()
+            lastSynAckAt = nil
+            synAttempts = 0
+            if wasLive {
+                let packet = IAP2Packet(
+                    flags: IAP2Flags.rst.rawValue,
+                    sequence: sequence,
+                    acknowledgement: peerSequence,
+                    session: 0
+                )
+                sendBytes(packet.encode())
+            }
+            emit("链路已复位")
+        }
+    }
+
     private func sendSyn(now: Date) {
         // 重传必须复用同一个序号：对端看到的是"同一个 SYN 又来了"，不是三个不同的 SYN。
         guard let synSequence else { return }

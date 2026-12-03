@@ -100,6 +100,10 @@ final class AccessoryHandle: @unchecked Sendable {
     func detach() {
         lock.lock()
         defer { lock.unlock() }
+        // 闭包挂在 accessory 上、又强持 handle：不断开就是一条活到进程结束的环，
+        // 顺带把整条框架连接一起漏掉。
+        accessory.onOutbound = nil
+        accessory.onTrace = nil
         accessory.detach()
     }
 }
@@ -107,6 +111,8 @@ final class AccessoryHandle: @unchecked Sendable {
 @MainActor
 final class InjectionModel: ObservableObject {
     @Published private(set) var running = false
+    /// 挂载进行中（扫参数可能要几百次框架调用，这期间也要能点停止）。
+    @Published private(set) var attaching = false
     @Published private(set) var phase: String = "dormant"
     @Published private(set) var lines: [String] = []
 
@@ -114,8 +120,13 @@ final class InjectionModel: ObservableObject {
     @Published var target = Position(latitude: 31.230_400, longitude: 121.473_700, altitude: 12.0)
 
     func setTarget(_ coordinate: CLLocationCoordinate2D, label: String? = nil) {
-        target = Position(latitude: coordinate.latitude, longitude: coordinate.longitude, altitude: 12.0)
+        let next = Position(latitude: coordinate.latitude, longitude: coordinate.longitude, altitude: 12.0)
+        target = next
         if let label { placeName = label }
+        // 正在注入时改目标必须同步给合成器，否则地图动了、发出去的坐标还是旧的。
+        if session.phase == .streaming {
+            director.mode = .injecting(next)
+        }
     }
 
     @Published var placeName: String = "上海（默认）"
@@ -136,7 +147,10 @@ final class InjectionModel: ObservableObject {
     private var locationTicks = 0
     /// 这条链路上会话是否已经打开过（避免每拍都推一次 linkOpened）。
     private var openedForLink = false
+    private var linkWasEstablished = false
     private var authFailures = 0
+    /// 进入当前 phase 的时刻：negotiating/authenticating 卡住要能超时。
+    private var phaseEnteredAt = Date()
     /// 所有会阻塞的框架调用都排到这条串行队列，主线程只负责节拍与 UI。
     private let ioQueue = DispatchQueue(label: "com.xjoufs.relaylink.io")
     /// 回调在框架线程上触发，节拍在主 actor 上跑，用一个加锁的布尔传信。
@@ -167,9 +181,12 @@ final class InjectionModel: ObservableObject {
     func start() async {
         guard !running, !attached else { return }
         attached = true
+        attaching = true
+        defer { attaching = false }
         generation += 1
         generationToken.value = generation
         let myGeneration = generation
+        var pendingHandle: AccessoryHandle?
         do {
             // 先把这类的方法签名落到文件里再动手：万一下面的调用把进程打崩，
             // 诊断文件里仍然留着完整的 type encoding，不用再猜一次。
@@ -177,6 +194,7 @@ final class InjectionModel: ObservableObject {
             let accessory = try VirtualAccessory()
             note("连接对象：\(accessory.connectionDescription)")
             let handle = AccessoryHandle(accessory)
+            pendingHandle = handle
             let synced = self.synced
             let link = makeLink(for: handle)
             self.link = link
@@ -212,6 +230,8 @@ final class InjectionModel: ObservableObject {
             phase = session.phase.rawValue
             startTicker()
         } catch {
+            // 失败路径同样要拆：init 里已经向框架登记过连接，不拆就会一次次累积。
+            pendingHandle?.detach()
             attached = false
             note("挂载失败：\(error)")
             note(VirtualAccessory.methodCensus())
@@ -285,6 +305,28 @@ final class InjectionModel: ObservableObject {
             }
         }
         link?.tick(now: now)
+
+        // #8 链路从 established 掉下来要告诉状态机，否则它停在 streaming，
+        // 宿主重新发来的 0x1D00/0xAA05 全被当无关事件丢掉。
+        if let link {
+            if link.phase == .established {
+                linkWasEstablished = true
+            } else if linkWasEstablished {
+                linkWasEstablished = false
+                openedForLink = false
+                applySession(event: .linkLost)
+            }
+        }
+
+        // #9 停在中间态没有兜底的话，用户只能点停止；给一条超时退路。
+        if session.phase == .negotiating || session.phase == .authenticating {
+            if now.timeIntervalSince(phaseEnteredAt) > 15 {
+                note("停在 \(session.phase.rawValue) 超过 15 秒，重来")
+                applySession(event: .linkLost)
+                link?.reset()
+            }
+        }
+
         emitLocationTick()
     }
 
@@ -294,7 +336,10 @@ final class InjectionModel: ObservableObject {
         generationToken.value = generation
         ticker?.cancel()
         ticker = nil
-        handle?.detach()
+        if let handle {
+            // 拆除要打框架的同步调用，不能压在主线程上。
+            ioQueue.async { handle.detach() }
+        }
         handle = nil
         link = nil
         session = Session()
@@ -338,10 +383,12 @@ final class InjectionModel: ObservableObject {
 
         case SessionMessage.certificateRequest.rawValue:
             // 宿主索要证书链：签名在板子里，证书也从板子取。
+            let myGeneration = generation
             Task { [weak self] in
                 guard let self, let backend = self.signingBackend else { return }
                 do {
                     let chain = try await backend.certificate()
+                    guard self.generation == myGeneration else { return }
                     // 证书/签名也是参数：编号 0 + 数据，裸字节宿主认不出来。
                     self.send(SessionMessage.certificate.rawValue, body: IAP2Payload.parameter(0, chain))
                     self.note("回证书 \(chain.count)B")
@@ -353,6 +400,7 @@ final class InjectionModel: ObservableObject {
             }
 
         case SessionMessage.challenge.rawValue:
+            let myGeneration = generation
             let challenge = IAP2Payload.firstParameter(message.body) ?? message.body
             guard challenge.count == 32 else {
                 note("挑战长度不对：\(challenge.count)")
@@ -364,6 +412,7 @@ final class InjectionModel: ObservableObject {
                 guard let self, let backend = self.signingBackend else { return }
                 do {
                     let signature = try await backend.sign(digest: challenge)
+                    guard self.generation == myGeneration else { return }
                     self.send(SessionMessage.challengeResponse.rawValue, body: IAP2Payload.parameter(0, signature))
                     self.note("回签名 \(signature.count)B")
                 } catch {
@@ -391,10 +440,17 @@ final class InjectionModel: ObservableObject {
     }
 
     private func applySession(event: Session.Event) {
+        let before = session.phase
         for effect in session.handle(event) {
             if let payload = apply(effect) {
                 send(SessionMessage.locationInformation.rawValue, body: payload)
             }
+        }
+        if session.phase != before {
+            phaseEnteredAt = Date()
+            // 成功进到 ready/streaming 就把失败计数清掉，否则历史失败会累加成"一失败就停"。
+            if session.phase == .ready || session.phase == .streaming { authFailures = 0 }
+            if session.phase == .negotiating { handshakeRounds = 0 }
         }
         phase = session.phase.rawValue
     }
@@ -455,9 +511,10 @@ final class InjectionModel: ObservableObject {
             return IAP2Payload.location(sentences: sentences)
         case .resetLink:
             note("重置链路")
-            if let handle {
-                link = makeLink(for: handle)
-            }
+            // 原地复位：换新对象会让入站帧继续喂给旧实例（接线是在创建时捕获的）。
+            openedForLink = false
+            linkWasEstablished = false
+            link?.reset()
             return nil
         case .releaseAccessory:
             note("释放配件")
