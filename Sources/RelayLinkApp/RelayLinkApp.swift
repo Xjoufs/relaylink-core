@@ -153,8 +153,15 @@ final class InjectionModel: ObservableObject {
                 }
             }
             ticker = Task { [weak self] in
-                while (try? await Task.sleep(for: .seconds(1))) != nil {
+                while (try? await Task.sleep(for: .milliseconds(400))) != nil {
                     guard let self else { break }
+                    // 探测握手由这里驱动：没有它，FF 55 02 00 EE 10 永远不会发出去。
+                    if let channel = self.channel {
+                        let phase = await channel.advanceDetection()
+                        if phase == .gaveUp {
+                            self.note("探测握手失败：3 次都没有回声")
+                        }
+                    }
                     self.emitLocationTick()
                 }
             }
