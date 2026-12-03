@@ -331,14 +331,19 @@ public final class VirtualAccessory {
                         onTrace?("  -> created=\(created == nil ? "nil" : "obj") endpoints=\(now.count)")
                         // daemon 的端点键是"<connectionUUID>_<endpointUUID>"，不是裸 UUID；
                         // 之前拿自己编的 trial 去调 setAccessoryInfo，daemon 直接回 didn't find endpointUUID。
-                        let endpointKey = now.first(where: { $0.hasSuffix(trial) }) ?? trial
+                        let endpointKey = now.first ?? trial
                         if created != nil || !endpointKey.isEmpty {
                             resolvedTransport = transport
                             resolvedProtocol = proto
                             resolvedConnectionHandle = handle
-                            endpointIdentifier = trial
                             // 系统侧要看到这个配件，连接得先发布；发布失败只记录，不阻断。
                             onTrace?("publish conn=\(handle.prefix(8)) -> \(RLXPublishConnection(client, handle))")
+                            // daemon 自己分配端点 UUID（<conn>_<uuid>），我们起的 identifier 被丢弃。
+                            // 发布之后再读一次，拿真正生效的那个键——所有按端点维度的调用都得用它。
+                            let live = RLXEndpointUUIDs(client, handle) as? [String] ?? []
+                            let effectiveKey = live.first ?? endpointKey
+                            endpointIdentifier = effectiveKey
+                            onTrace?("endpointKey=\(effectiveKey)")
                             let props = RLXConnectionProperties(client, handle) ?? "nil"
                             let connectionInfo = RLXAccessoryInfo(client, handle) ?? "nil"
                             onTrace?("props=\(props.prefix(300))")
@@ -357,19 +362,18 @@ public final class VirtualAccessory {
                             ]
                             // setAccessoryInfo 直接拒收（false）说明 dict 形状不对或时机不对，
                             // 那就把同族的写入口一个个试过去，每个都留痕。
-                            onTrace?("endpointKey=\(endpointKey)")
-                            onTrace?("setAccessoryInfo(dict) -> \(RLXSetAccessoryInfo(client, accessoryInfo, endpointKey))")
-                            onTrace?("setProperties(dict) -> \(RLXSetEndpointProperties(client, accessoryInfo, endpointKey))")
+                            onTrace?("setAccessoryInfo(dict) -> \(RLXSetAccessoryInfo(client, accessoryInfo, effectiveKey))")
+                            onTrace?("setProperties(dict) -> \(RLXSetEndpointProperties(client, accessoryInfo, effectiveKey))")
                             for key in ["Name", "Model", "Manufacturer", "SerialNumber"] {
                                 let value = (accessoryInfo[key] as? String) ?? ""
-                                onTrace?("setProperty(\(key)) -> \(RLXSetEndpointProperty(client, key, value, endpointKey))")
+                                onTrace?("setProperty(\(key)) -> \(RLXSetEndpointProperty(client, key, value, effectiveKey))")
                             }
-                            onTrace?("endpoint accessory=\((RLXAccessoryInfoForEndpoint(client, endpointKey) ?? "nil").prefix(200))")
-                            onTrace?("endpoint props=\((RLXEndpointProperties(client, endpointKey) ?? "nil").prefix(300))")
+                            onTrace?("endpoint accessory=\((RLXAccessoryInfoForEndpoint(client, effectiveKey) ?? "nil").prefix(200))")
+                            onTrace?("endpoint props=\((RLXEndpointProperties(client, effectiveKey) ?? "nil").prefix(300))")
                             // 只读不写：把 Swift 闭包装进 NSDictionary 传给 ObjC 会把进程打死
                             // （2026-12-03 15:26 那次 CODESIGNING/Invalid Page 就是它）。
                             onTrace?("handlers=\((RLXEndpointDataOutHandlers(client) ?? "nil").prefix(160))")
-                            return endpointKey
+                            return effectiveKey
                         }
                     }
                 }
