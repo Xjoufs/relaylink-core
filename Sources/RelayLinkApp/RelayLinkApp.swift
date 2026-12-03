@@ -229,9 +229,11 @@ final class InjectionModel: ObservableObject {
 
     /// 造一条链路层：写入走串行队列，消息回到主 actor。
     private func makeLink(for handle: AccessoryHandle) -> IAP2Link {
+        // 只捕获队列与 handle，不捕获 self：这个闭包不是 MainActor 隔离的。
+        let queue = ioQueue
         let link = IAP2Link { bytes in
             // write 在链路层锁内被调用，绝不能在这里同步做 XPC。
-            self.ioQueue.async { handle.deliver(bytes) }
+            queue.async { handle.deliver(bytes) }
         }
         link.onEvent = { line in AccessoryHandle.trace("link: \(line)") }
         link.onMessage = { [weak self] message in
