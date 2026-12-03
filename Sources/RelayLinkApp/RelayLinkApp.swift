@@ -6,6 +6,7 @@
 //
 import CoreLocation
 import SwiftUI
+import UIKit
 import RelayLink
 
 @main
@@ -140,6 +141,8 @@ final class InjectionModel: ObservableObject {
 
     /// 握手轮次与下次重试时刻：失败不能每拍都重来，否则就是无限 SYN。
     private var handshakeRounds = 0
+    /// 认证通过却没有收到开始定位的次数：用来把"永远不订阅"收敛成一个终态。
+    private var readyTimeouts = 0
     private var retryHandshakeAt: Date?
     /// 每次 start 一代；陈旧回调靠它识别自己已过期（跨线程，所以用加锁的小盒子）。
     private var generation = 0
@@ -147,6 +150,10 @@ final class InjectionModel: ObservableObject {
     private var locationTicks = 0
     /// 这条链路上会话是否已经打开过（避免每拍都推一次 linkOpened）。
     private var openedForLink = false
+    /// 挂起期间收到的开始定位请求：相位恢复后要补发，否则宿主以为已订阅。
+    private var pendingLocationRequest = false
+    /// 当前 receive 回调所属的代际；由 onMessage 闭包在投递时设置。
+    private var guardGeneration: Int?
     private var linkWasEstablished = false
     private var authFailures = 0
     /// 进入当前 phase 的时刻：negotiating/authenticating 卡住要能超时。
@@ -181,6 +188,22 @@ final class InjectionModel: ObservableObject {
         return made
     }
     private var ticker: Task<Void, Never>?
+    private var screenAwake = false
+
+    /// 前台常亮的唯一入口：UIKit 在进后台时会自行把 isIdleTimerDisabled 复位，
+    /// 所以回到前台必须重新置一次（MapScreen 里监听 scenePhase 调用 rearmScreenAwake）。
+    func setScreenAwake(_ on: Bool, force: Bool = false) {
+        guard force || screenAwake != on else { return }
+        screenAwake = on
+        UIApplication.shared.isIdleTimerDisabled = on
+    }
+
+    /// 回到前台时补一次：系统进后台会把 isIdleTimerDisabled 自己复位，
+    /// 而 screenAwake 还留着 true，所以这里必须强制写一遍。
+    func rearmScreenAwake() {
+        guard running else { return }
+        setScreenAwake(true, force: true)
+    }
 
     private func note(_ text: String) {
         // 同时写系统日志：真机上 UI 之外唯一的取证通道（pymobiledevice3 syslog live）。
@@ -188,13 +211,13 @@ final class InjectionModel: ObservableObject {
         // note 与 trace 分过家，结果排查时总要去拉两个文件；合成一条通道。
         AccessoryHandle.trace("note: \(text)")
         lines.append(text)
-        if lines.count > 200 { lines.removeFirst(lines.count - 200) }
+        if lines.count > 400 { lines.removeFirst(lines.count - 400) }
         // 再落一份到沙盒 Documents：`pymobiledevice3 apps pull` 可以直接取回，
         // 不依赖 syslog 是否抓得到。
         if let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
             let url = dir.appendingPathComponent("diagnostic.txt")
             // 400 行：失败时要连类的方法清单一起带回来，20 行不够。
-            let body = ([text] + lines.suffix(400)).joined(separator: "\n")
+            let body = lines.joined(separator: "\n")
             try? body.write(to: url, atomically: true, encoding: .utf8)
         }
     }
@@ -240,6 +263,7 @@ final class InjectionModel: ObservableObject {
             guard generationToken.value == myGeneration else {
                 note("挂载过程中被停止，已丢弃这次结果")
                 handle.detach()
+                setScreenAwake(false)
                 return
             }
             note("建端点返回：\(endpointID)")
@@ -250,6 +274,10 @@ final class InjectionModel: ObservableObject {
             note(VirtualAccessory.census(classNames: ["ACCTransportClient"], methodLimit: 400))
             phase = session.phase.rawValue
             startTicker()
+            setScreenAwake(true)
+        // 会话建立后手机一自动锁屏，进程被挂起，iAP2 链路与定位流一起断。
+        // 这是工具类 App 的常规做法：前台时保持屏幕常亮。
+        UIApplication.shared.isIdleTimerDisabled = true
         } catch {
             // 失败路径同样要拆：init 里已经向框架登记过连接，不拆就会一次次累积。
             pendingHandle?.detach()
@@ -257,6 +285,7 @@ final class InjectionModel: ObservableObject {
             note("挂载失败：\(error)")
             note(VirtualAccessory.methodCensus())
             running = false
+            setScreenAwake(false)
         }
     }
 
@@ -270,8 +299,11 @@ final class InjectionModel: ObservableObject {
         }
         link.onEvent = { line in AccessoryHandle.trace("link: \(line)") }
         link.onMessage = { [weak self] message in
+            // 带上投递时刻的代际：链路被重建/会话被停止之后才轮到执行的消息会被丢掉。
+            let deliveredGeneration = generationToken.value
             Task { @MainActor in
                 guard let self else { return }
+                self.guardGeneration = deliveredGeneration
                 self.receive(message)
             }
         }
@@ -340,9 +372,22 @@ final class InjectionModel: ObservableObject {
         }
 
         // #9 停在中间态没有兜底的话，用户只能点停止；给一条超时退路。
-        if session.phase == .negotiating || session.phase == .authenticating {
-            if now.timeIntervalSince(phaseEnteredAt) > 15 {
-                note("停在 \(session.phase.rawValue) 超过 15 秒，重来")
+        if session.phase == .negotiating || session.phase == .authenticating || session.phase == .ready {
+            // ready 也算中间态：认证通过后宿主不订阅（不发 0xFFFA）是和"链路已死"无法区分的一种状态，
+            // 不放超时就永远绿点亮着、一帧数据都不发。
+            if now.timeIntervalSince(phaseEnteredAt) > (session.phase == .ready ? 10 : 15) {
+                if session.phase == .ready {
+                    readyTimeouts += 1
+                    if readyTimeouts >= 5 {
+                        note("认证通过但宿主连续 \(readyTimeouts) 次不订阅开始定位，停止重试")
+                        stop()
+                        return
+                    }
+                }
+                note("停在 \(session.phase.rawValue) 太久（宿主没有继续），重走识别")
+                // 只发 linkLost 不 reset 的话，下面的 !openedForLink 永远是 false，
+                // session 会永久停在 dormant 再也不重来。
+                openedForLink = false
                 applySession(event: .linkLost)
                 link?.reset()
             }
@@ -352,11 +397,18 @@ final class InjectionModel: ObservableObject {
     }
 
     func stop() {
+        // 新会话不能继承上一轮挂起的订阅请求：否则一进 ready 就伪造宿主订阅、直接开流，
+        // 而 phase 一旦是 streaming，ready 的超时兜底就再也不会触发。
+        pendingLocationRequest = false
         // 先让代际失效，再进行可能阻塞的拆除：否则旧回调会在拆除期间继续喂数据。
         generation += 1
         generationToken.value = generation
         ticker?.cancel()
         ticker = nil
+        setScreenAwake(false)
+        authFailures = 0
+        linkWasEstablished = false
+        readyTimeouts = 0
         if let handle {
             // 拆除要打框架的同步调用，不能压在主线程上。
             ioQueue.async { handle.detach() }
@@ -378,11 +430,10 @@ final class InjectionModel: ObservableObject {
 
     // MARK: 收到 iAP2 控制消息
 
-    static func handle(message: IAP2Message, on model: InjectionModel) {
-        model.receive(message)
-    }
-
     private func receive(_ message: IAP2Message) {
+        // 代际守卫：跨 stop()/重新 start() 的陈消息不能算到当前会话头上。
+        if let guardGeneration, guardGeneration != generation { return }
+        guardGeneration = nil
         if session.phase == .dormant, link?.phase == .established {
             openedForLink = true
             applySession(event: .linkOpened)
@@ -474,6 +525,13 @@ final class InjectionModel: ObservableObject {
     }
 
     private func applySession(event: Session.Event) {
+        // 相位不对时宿主仍可能发 0xFFFA（例如刚从挂起恢复）。丢掉它等于让对方永远认为
+        // 已经订阅过——所以先挂起，等相位回到 ready 时补一次。
+        if event == .hostRequestedLocation, session.phase == .dormant || session.phase == .negotiating || session.phase == .authenticating {
+            pendingLocationRequest = true
+            note("收到开始定位请求，但当前在 \(session.phase.rawValue)，已记下待补")
+            return
+        }
         let before = session.phase
         for effect in session.handle(event) {
             if let payload = apply(effect) {
@@ -482,11 +540,20 @@ final class InjectionModel: ObservableObject {
         }
         if session.phase != before {
             phaseEnteredAt = Date()
+            note("阶段 \(before.rawValue) -> \(session.phase.rawValue)")
             // 成功进到 ready/streaming 就把失败计数清掉，否则历史失败会累加成"一失败就停"。
+            if session.phase == .streaming { readyTimeouts = 0 }
             if session.phase == .ready || session.phase == .streaming { authFailures = 0 }
-            if session.phase == .negotiating { handshakeRounds = 0 }
+            // 只有真正谈成（ready/streaming）才算这一轮成功；在 negotiating 上清零会让
+            // 下面的 5 轮上限永远达不到，退化成无限重试。
+            if session.phase == .ready || session.phase == .streaming { handshakeRounds = 0 }
         }
         phase = session.phase.rawValue
+        if pendingLocationRequest, session.phase == .ready {
+            pendingLocationRequest = false
+            note("补发开始定位请求")
+            applySession(event: .hostRequestedLocation)
+        }
     }
 
     private func send(_ identifier: UInt16, body: [UInt8]) {

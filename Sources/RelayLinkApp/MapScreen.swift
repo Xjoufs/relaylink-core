@@ -6,6 +6,7 @@ import SwiftUI
 /// 定位流只在会话进入 streaming 之后才发，所以选点不需要任何权限。
 struct ContentView: View {
     @ObservedObject var model: InjectionModel
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var camera: MapCameraPosition = .region(
         MKCoordinateRegion(
@@ -26,6 +27,10 @@ struct ContentView: View {
         // 打开就自动挂载：这是单用途工具，少一次点击就少一次来回。
         .task {
             if !model.running, !model.attaching { await model.start() }
+        }
+        // 进后台时系统会自己把常亮关掉，回前台必须补回来，否则一锁屏链路就断。
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.rearmScreenAwake() }
         }
     }
 
