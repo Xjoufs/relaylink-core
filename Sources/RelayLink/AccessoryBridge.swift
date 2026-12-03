@@ -390,6 +390,28 @@ public final class VirtualAccessory {
                             RLXLaunchServer(client)
                             // 端点建好了还不够：宿主会先来问"这是个什么配件"，
                             // 之前 accessoryInfo 全是 <null>，于是没人跟我们说话。
+                            // 连接级的配件信息才是"这是个什么配件"的正本：
+                            // 端点级的 accessory 读回全是 <null>，说明写错了层。
+                            let connectionInfoDict: NSDictionary = [
+                                "Name": "RelayLink Lab",
+                                "Model": "RL-1",
+                                "Manufacturer": "RelayLink",
+                                "SerialNumber": "RL-LOCAL-001",
+                                "AccessoryDeviceUID": connectionIdentifier,
+                                "AccessoryPlatformID": "RelayLink",
+                                "DeviceCompatibility": "1.0",
+                                "FirmwareVersionActive": "1.0",
+                                "FirmwareVersionPending": "1.0",
+                                "HardwareVersion": "1.0",
+                            ]
+                            let hasConnSetter = RLXResponds(client, "setAccessoryInfo:forConnectionWithUUID:")
+                            onTrace?("has setAccessoryInfo:forConnection=\(hasConnSetter ? 1 : 0)")
+                            if hasConnSetter {
+                                let ok = RLXSetAccessoryInfoForConnection(client, connectionInfoDict, handle)
+                                onTrace?("setAccessoryInfo(conn) -> \(ok)")
+                                let infoAfter = (RLXAccessoryInfo(client, handle) ?? "nil").prefix(200)
+                                onTrace?("conn accessory=\(infoAfter)")
+                            }
                             let accessoryInfo: NSDictionary = [
                                 "Name": "RelayLink Lab",
                                 "Model": "RL-1",

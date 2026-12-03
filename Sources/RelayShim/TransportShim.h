@@ -74,6 +74,15 @@ FOUNDATION_EXPORT NSString * _Nullable RLXAccessoryInfo(id client, NSString *con
 /// 不登记时 accessoryInfo 全是 <null>，宿主根本不会跟这个配件说话。
 FOUNDATION_EXPORT BOOL RLXSetAccessoryInfo(id client, id info, NSString *endpointUUID);
 
+/// 连接级别的配件信息写入（对应 setAccessoryInfo:forConnectionWithUUID:；不存在时返回 NO）。
+FOUNDATION_EXPORT BOOL RLXSetAccessoryInfoForConnection(id client, id info, NSString *connectionUUID);
+
+/// 往连接的字典属性里合并条目（对应 addToDictionaryProperty:values:forConnectionWithUUID:）。
+FOUNDATION_EXPORT BOOL RLXAddConnectionDictionaryProperty(id client, NSString *key, id values, NSString *connectionUUID);
+
+/// 该 selector 在这个类上是否存在，供上层决定走哪条路。
+FOUNDATION_EXPORT BOOL RLXResponds(id client, NSString *selectorName);
+
 /// 端点数据回调的安装与读取（建端点时传的 handler 未必被采纳）。
 FOUNDATION_EXPORT void RLXSetEndpointDataOutHandlers(id client, id handlers);
 FOUNDATION_EXPORT NSString * _Nullable RLXEndpointDataOutHandlers(id client);

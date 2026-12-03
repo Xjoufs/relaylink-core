@@ -310,3 +310,28 @@ NSString * _Nullable RLXIdentifierForEndpoint(id client, NSString *endpointUUID)
     id result = ((RLXOneArgSend)(void (*)(void))objc_msgSend)(client, sel, endpointUUID);
     return [result isKindOfClass:[NSString class]] ? (NSString *)result : nil;
 }
+
+
+BOOL RLXResponds(id client, NSString *selectorName)
+{
+    if (client == nil || selectorName == nil) { return NO; }
+    return [client respondsToSelector:NSSelectorFromString(selectorName)];
+}
+
+// 连接级配件信息：setAccessoryInfo:forConnectionWithUUID:
+BOOL RLXSetAccessoryInfoForConnection(id client, id info, NSString *connectionUUID)
+{
+    SEL sel = NSSelectorFromString(@"setAccessoryInfo:forConnectionWithUUID:");
+    if (client == nil || ![client respondsToSelector:sel]) { return NO; }
+    typedef BOOL (*RLXSend2)(id, SEL, id, id);
+    return ((RLXSend2)(void (*)(void))objc_msgSend)(client, sel, info, connectionUUID);
+}
+
+// 连接级字典属性合并：addToDictionaryProperty:values:forConnectionWithUUID:
+BOOL RLXAddConnectionDictionaryProperty(id client, NSString *key, id values, NSString *connectionUUID)
+{
+    SEL sel = NSSelectorFromString(@"addToDictionaryProperty:values:forConnectionWithUUID:");
+    if (client == nil || key == nil || ![client respondsToSelector:sel]) { return NO; }
+    typedef BOOL (*RLXSend3)(id, SEL, id, id, id);
+    return ((RLXSend3)(void (*)(void))objc_msgSend)(client, sel, key, values, connectionUUID);
+}
