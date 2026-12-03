@@ -90,6 +90,12 @@ final class InjectionModel: ObservableObject {
     private var jitter = JitterSource()
     private var channel: Channel?
     private var handle: AccessoryHandle?
+    private var negotiationStarted = false
+    /// 认证用的私钥来源：签名在配件板子的安全芯片里做，App 只转发摘要。
+    /// 板子默认热点地址 192.168.4.1:8765（HTTP 台架在 80，TCP 转发在 8765）。
+    private lazy var signingBackend: SigningBackend? = RelaySigningBackend(
+        channel: TCPSignatureChannel.benchEndpoint
+    )
     private var pump: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
 
@@ -125,7 +131,7 @@ final class InjectionModel: ObservableObject {
             // 宿主→配件方向：框架回调里把字节喂回会话。以前这截是断的，等于会话单向。
             accessory.onOutbound = { payload in
                 let bytes = [UInt8](payload)
-                let head = bytes.prefix(8).map { byte in String(format: "%02X", byte) }.joined(separator: " ")
+                let head = bytes.prefix(16).map { byte in String(format: "%02X", byte) }.joined(separator: " ")
                 AccessoryHandle.trace("inbound \(bytes.count)B: \(head)")
                 Task { _ = await channel.ingest(bytes) }
             }
@@ -140,14 +146,6 @@ final class InjectionModel: ObservableObject {
             // 类已经 dlopen 进来了，这时再摊方法表才有内容。
             note(VirtualAccessory.census(classNames: ["ACCTransportClient"], methodLimit: 400))
 
-            let effects = session.handle(.linkOpened)
-            var outbound: [UInt8] = []
-            for effect in effects {
-                if let bytes = apply(effect) { outbound += bytes }
-            }
-            for bytes in stride(from: 0, to: outbound.count, by: 64) {
-                handle.deliver(Array(outbound[bytes..<min(bytes + 64, outbound.count)]))
-            }
             phase = session.phase.rawValue
 
             pump = Task { [weak self] in
@@ -165,6 +163,26 @@ final class InjectionModel: ObservableObject {
                         if phase == .gaveUp, !self.reportedProbeFailure {
                             self.reportedProbeFailure = true
                             self.note("探测握手失败：3 次都没有回声")
+                        }
+                        if phase == .established, !self.negotiationStarted {
+                            self.negotiationStarted = true
+                            self.note("探测通过，开始发送识别帧")
+                            var outbound: [UInt8] = []
+                            for effect in self.session.handle(.linkOpened) {
+                                if let bytes = self.apply(effect) { outbound += bytes }
+                            }
+                            // 链路同步之后由配件方主动发起识别：0x1D00 + 参数个数 0。
+                            // 之前这里什么都不发，宿主自然没有任何回应。
+                            if outbound.isEmpty {
+                                outbound = SessionMessage.startIdentification.wireBytes + [0x00]
+                            }
+                            self.note("发送识别请求 \(outbound.map { String(format: "%02X", $0) }.joined(separator: " "))")
+                            if let handle = self.handle {
+                                for bytes in stride(from: 0, to: outbound.count, by: 64) {
+                                    handle.deliver(Array(outbound[bytes..<min(bytes + 64, outbound.count)]))
+                                }
+                            }
+                            self.phase = self.session.phase.rawValue
                         }
                     }
                     self.emitLocationTick()
@@ -189,14 +207,52 @@ final class InjectionModel: ObservableObject {
         session = Session()
         director = Director(mode: .passive)
         running = false
+        negotiationStarted = false
         phase = session.phase.rawValue
         note("已摘除")
     }
 
     private func consume(_ frame: Frame) {
+        // 认证消息单独走身份交换：0xAA00 回证书链、0xAA02 回签名。
+        // 之前这条完全没接，宿主一问证书就没人应答，握手自然停在那里。
+        if frame.payload.count >= 2 {
+            let head = UInt16(frame.payload[0]) << 8 | UInt16(frame.payload[1])
+            if head == 0xAA00 || head == 0xAA02 || head == 0xAA04 || head == 0xAA05 {
+                let backend = self.signingBackend
+                Task { [channel] in
+                    do {
+                        let outcome = try await IdentityExchange.handle(payload: frame.payload, backend: backend)
+                        switch outcome {
+                        case .certificate(let bytes):
+                            AccessoryHandle.trace("回证书 \(bytes.count)B")
+                            _ = await channel?.send(control: [.ack], payload: bytes)
+                        case .signature(let bytes):
+                            AccessoryHandle.trace("回签名 \(bytes.count)B")
+                            _ = await channel?.send(control: [.ack], payload: bytes)
+                        case .authenticated:
+                            AccessoryHandle.trace("宿主：认证通过")
+                        case .rejected(let code):
+                            AccessoryHandle.trace("宿主：认证被拒 code=\(code)")
+                        case .notIdentityRelated:
+                            break
+                        }
+                    } catch {
+                        AccessoryHandle.trace("身份交换失败：\(error)")
+                    }
+                }
+                return
+            }
+        }
         guard let message = SessionMessage(wireBytes: frame.payload) else { return }
         guard let event = Session.event(for: message) else { return }
         note("收到 \(message)")
+        if message == .startIdentification {
+            // 宿主认可链路后回一条 0x1D00，我们要交出识别信息 0x1D01。
+            let body = Array("RelayLink".utf8)
+            let payload = SessionMessage.identificationInformation.wireBytes + body
+            Task { [channel] in _ = await channel?.send(control: [.ack], payload: payload) }
+            note("回识别信息 \(body.count)B")
+        }
         for effect in session.handle(event) {
             if let bytes = apply(effect) {
                 Task { [channel] in
