@@ -341,7 +341,11 @@ public final class VirtualAccessory {
                             // daemon 自己分配端点 UUID（<conn>_<uuid>），我们起的 identifier 被丢弃。
                             // 发布之后再读一次，拿真正生效的那个键——所有按端点维度的调用都得用它。
                             let live = RLXEndpointUUIDs(client, handle) as? [String] ?? []
-                            let effectiveKey = live.first ?? endpointKey
+                            onTrace?("endpointUUIDs=\(live.prefix(3))")
+                            // daemon 的键是 "<connectionUUID>_<endpointUUID>"（syslog 里的 ACCEndpoint2_t 就是它）。
+                            // endpointUUIDs 给的是裸 UUID，必须自己拼上连接 UUID，否则 daemon 一律 didn't find。
+                            let rawEndpoint = (live.first ?? trial)
+                            let effectiveKey = rawEndpoint.contains("_") ? rawEndpoint : "\(handle)_\(rawEndpoint)"
                             endpointIdentifier = effectiveKey
                             onTrace?("endpointKey=\(effectiveKey)")
                             let props = RLXConnectionProperties(client, handle) ?? "nil"
