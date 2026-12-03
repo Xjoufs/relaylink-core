@@ -181,7 +181,9 @@ id _Nullable RLXCreateEndpointPublishing(id client,
     // 注意 dataOutHandler 是 code block，传 nil 很可能被直接拒绝（返回 nil 而不是抛错），
     // 所以调用方没给的时候兜一个空实现。
     if (dataOutHandler == nil) {
-        static void (^noop)(NSData *) = ^(NSData *payload) { (void)payload; };
+        static void (^noop)(NSString *, NSString *, NSData *) = ^(NSString *connection, NSString *endpoint, NSData *payload) {
+            (void)connection; (void)endpoint; (void)payload;
+        };
         dataOutHandler = noop;
     }
     return ((id (*)(id, SEL, int, int, id, id, id, BOOL))(void (*)(void))objc_msgSend)(
