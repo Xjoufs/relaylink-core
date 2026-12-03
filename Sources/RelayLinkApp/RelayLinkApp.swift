@@ -133,6 +133,12 @@ final class InjectionModel: ObservableObject {
                 let bytes = [UInt8](payload)
                 let head = bytes.prefix(16).map { byte in String(format: "%02X", byte) }.joined(separator: " ")
                 AccessoryHandle.trace("inbound \(bytes.count)B: \(head)")
+                // 宿主的链路同步请求（EE 11）要立刻回同步应答（EE 10），
+                // 靠 ticker 的 400 ms 节奏回已经晚了，宿主会放弃这次会话。
+                if bytes.count >= 6, Array(bytes.prefix(5)) == [0xFF, 0x55, 0x02, 0x00, 0xEE], bytes[5] == 0x11 {
+                    AccessoryHandle.trace("回链路同步 EE 10")
+                    handle.deliver([0xFF, 0x55, 0x02, 0x00, 0xEE, 0x10])
+                }
                 Task { _ = await channel.ingest(bytes) }
             }
             accessory.onTrace = { line in AccessoryHandle.trace(line) }
@@ -171,12 +177,8 @@ final class InjectionModel: ObservableObject {
                             for effect in self.session.handle(.linkOpened) {
                                 if let bytes = self.apply(effect) { outbound += bytes }
                             }
-                            // 链路同步之后由配件方主动发起识别：0x1D00 + 参数个数 0。
-                            // 之前这里什么都不发，宿主自然没有任何回应。
-                            if outbound.isEmpty {
-                                outbound = SessionMessage.startIdentification.wireBytes + [0x00]
-                            }
-                            self.note("发送识别请求 \(outbound.map { String(format: "%02X", $0) }.joined(separator: " "))")
+                            // 识别由宿主发起（它的 0x1D00 → 我们回 0x1D01），配件侧不抢发。
+                            self.note("链路同步完成，等待宿主发起识别")
                             if let handle = self.handle {
                                 for bytes in stride(from: 0, to: outbound.count, by: 64) {
                                     handle.deliver(Array(outbound[bytes..<min(bytes + 64, outbound.count)]))
