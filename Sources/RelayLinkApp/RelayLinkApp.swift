@@ -11,6 +11,16 @@ import RelayLink
 
 @main
 @MainActor
+extension InjectionModel: CLLocationManagerDelegate {
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        // 只记日志，不消费坐标。
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        // 读到的真实坐标直接丢掉：这个 App 的目的是让系统持续有人取定位。
+    }
+}
+
 struct RelayLinkApp: App {
     @StateObject private var model = InjectionModel()
 
@@ -266,6 +276,7 @@ final class InjectionModel: ObservableObject {
                 note("挂载过程中被停止，已丢弃这次结果")
                 handle.detach()
                 setScreenAwake(false)
+        stopKeepAlive()
                 return
             }
             note("建端点返回：\(endpointID)")
@@ -324,6 +335,32 @@ final class InjectionModel: ObservableObject {
     }
 
     /// 300 ms 一拍：推进同步探测、推进链路重传、在定位阶段发流。
+    /// 只为"活着 + 有定位请求"而存在：不消费坐标，读到的值直接丢掉。
+    /// 没有它，App 一进后台就被挂起，iAP2 链路随之断掉，宿主永远不会来订阅。
+    private let keepAlive = CLLocationManager()
+    private var keepAliveReady = false
+
+    private func startKeepAlive() {
+        guard !keepAliveReady else { return }
+        keepAliveReady = true
+        keepAlive.delegate = self
+        if keepAlive.authorizationStatus == .notDetermined {
+            keepAlive.requestWhenInUseAuthorization()
+        }
+        keepAlive.allowsBackgroundLocationUpdates = true
+        keepAlive.pausesLocationUpdatesAutomatically = false
+        keepAlive.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        keepAlive.startUpdatingLocation()
+        AccessoryHandle.trace("keepalive: 已开始请求系统定位（授权 \(keepAlive.authorizationStatus.rawValue)）")
+    }
+
+    private func stopKeepAlive() {
+        guard keepAliveReady else { return }
+        keepAliveReady = false
+        keepAlive.stopUpdatingLocation()
+        keepAlive.delegate = nil
+    }
+
     /// 拆掉当前挂载并重新挂一次。宿主对旧端点已经记成"复位"状态，原地重发 SYN 只会继续收 RST。
     private func scheduleReattach() {
         guard !reattachScheduled else { return }
@@ -567,7 +604,8 @@ final class InjectionModel: ObservableObject {
             phaseEnteredAt = Date()
             note("阶段 \(before.rawValue) -> \(session.phase.rawValue)")
             // 成功进到 ready/streaming 就把失败计数清掉，否则历史失败会累加成"一失败就停"。
-            if session.phase == .streaming { readyIdleNoted = false }
+            if session.phase == .ready { startKeepAlive() }
+        if session.phase == .streaming { readyIdleNoted = false }
             if session.phase == .ready || session.phase == .streaming { authFailures = 0 }
             // 只有真正谈成（ready/streaming）才算这一轮成功；在 negotiating 上清零会让
             // 下面的 5 轮上限永远达不到，退化成无限重试。
