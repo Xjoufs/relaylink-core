@@ -68,6 +68,13 @@ FOUNDATION_EXPORT BOOL RLXSendOutgoingData(id client, NSData *data, NSString *en
 FOUNDATION_EXPORT NSString * _Nullable RLXConnectionProperties(id client, NSString *connectionUUID);
 FOUNDATION_EXPORT NSString * _Nullable RLXAccessoryInfo(id client, NSString *connectionUUID);
 
+/// 给端点登记配件信息（Name/Model/Manufacturer/SerialNumber/PPID 等），
+/// 不登记时 accessoryInfo 全是 <null>，宿主根本不会跟这个配件说话。
+FOUNDATION_EXPORT BOOL RLXSetAccessoryInfo(id client, id info, NSString *endpointUUID);
+
+/// 端点维度的配件信息（读回校验用）。
+FOUNDATION_EXPORT NSString * _Nullable RLXAccessoryInfoForEndpoint(id client, NSString *endpointUUID);
+
 /// 把连接标记为已发布（系统侧才会看到这个配件）。
 FOUNDATION_EXPORT BOOL RLXPublishConnection(id client, NSString *connectionUUID);
 

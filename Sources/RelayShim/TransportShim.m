@@ -210,6 +210,19 @@ BOOL RLXSendOutgoingData(id client, NSData *data, NSString *endpointUUID, NSStri
     return YES;
 }
 
+NSString * _Nullable RLXAccessoryInfoForEndpoint(id client, NSString *endpointUUID) {
+    SEL selector = NSSelectorFromString(@"accessoryInfoForEndpointWithUUID:");
+    if (![client respondsToSelector:selector]) { return nil; }
+    id value = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, endpointUUID);
+    return value == nil ? nil : [value description];
+}
+
+BOOL RLXSetAccessoryInfo(id client, id info, NSString *endpointUUID) {
+    SEL selector = NSSelectorFromString(@"setAccessoryInfo:forEndpointWithUUID:");
+    if (![client respondsToSelector:selector]) { return NO; }
+    return ((BOOL (*)(id, SEL, id, id))(void (*)(void))objc_msgSend)(client, selector, info, endpointUUID);
+}
+
 NSString * _Nullable RLXConnectionProperties(id client, NSString *connectionUUID) {
     SEL selector = NSSelectorFromString(@"propertiesForConnectionWithUUID:");
     if (![client respondsToSelector:selector]) { return nil; }
