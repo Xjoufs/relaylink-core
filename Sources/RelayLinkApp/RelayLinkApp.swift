@@ -157,15 +157,36 @@ final class InjectionModel: ObservableObject {
     private let synced = SyncFlag()
 
     /// 认证用的私钥来源：签名在配件板子的安全芯片里做，App 只转发摘要。
-    /// 板子默认热点地址 192.168.4.1:8765（HTTP 台架在 80，TCP 转发在 8765）。
-    private lazy var signingBackend: SigningBackend? = RelaySigningBackend(
-        channel: TCPSignatureChannel.benchEndpoint
-    )
+    /// 地址可在界面上改（板子热点 192.168.4.1，或中继/云签名机）。
+    @Published var backendHost: String = UserDefaults.standard.string(forKey: "backendHost") ?? "192.168.4.1" {
+        didSet { UserDefaults.standard.set(backendHost, forKey: "backendHost"); resetBackend() }
+    }
+    @Published var backendPort: String = UserDefaults.standard.string(forKey: "backendPort") ?? "8765" {
+        didSet { UserDefaults.standard.set(backendPort, forKey: "backendPort"); resetBackend() }
+    }
+    private var backend: SigningBackend?
+
+    private func resetBackend() {
+        backend = nil
+    }
+
+    private var signingBackend: SigningBackend? {
+        if let backend { return backend }
+        guard let port = UInt16(backendPort.trimmingCharacters(in: .whitespaces)), !backendHost.isEmpty else {
+            AccessoryHandle.trace("签名服务器地址无效：\(backendHost):\(backendPort)")
+            return nil
+        }
+        let made = RelaySigningBackend(channel: TCPSignatureChannel(host: backendHost, port: port))
+        backend = made
+        return made
+    }
     private var ticker: Task<Void, Never>?
 
     private func note(_ text: String) {
         // 同时写系统日志：真机上 UI 之外唯一的取证通道（pymobiledevice3 syslog live）。
         NSLog("[RelayLink] %@", text)
+        // note 与 trace 分过家，结果排查时总要去拉两个文件；合成一条通道。
+        AccessoryHandle.trace("note: \(text)")
         lines.append(text)
         if lines.count > 200 { lines.removeFirst(lines.count - 200) }
         // 再落一份到沙盒 Documents：`pymobiledevice3 apps pull` 可以直接取回，
@@ -384,8 +405,15 @@ final class InjectionModel: ObservableObject {
         case SessionMessage.certificateRequest.rawValue:
             // 宿主索要证书链：签名在板子里，证书也从板子取。
             let myGeneration = generation
-            Task { [weak self] in
-                guard let self, let backend = self.signingBackend else { return }
+            guard let backend = signingBackend else {
+                note("没有可用的签名后端，直接拒绝认证")
+                send(SessionMessage.authenticationFailed.rawValue, body: [0x01])
+                failAuthentication(code: 0x01)
+                return
+            }
+            note("向 \(backendHost):\(backendPort) 要证书…")
+            Task { @MainActor [weak self] in
+                guard let self else { return }
                 do {
                     let chain = try await backend.certificate()
                     guard self.generation == myGeneration else { return }
@@ -408,8 +436,14 @@ final class InjectionModel: ObservableObject {
                 failAuthentication(code: 0x03)
                 return
             }
-            Task { [weak self] in
-                guard let self, let backend = self.signingBackend else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let backend = self.signingBackend else {
+                    self.note("没有可用的签名后端，拒绝挑战")
+                    self.send(SessionMessage.authenticationFailed.rawValue, body: [0x02])
+                    self.failAuthentication(code: 0x02)
+                    return
+                }
                 do {
                     let signature = try await backend.sign(digest: challenge)
                     guard self.generation == myGeneration else { return }

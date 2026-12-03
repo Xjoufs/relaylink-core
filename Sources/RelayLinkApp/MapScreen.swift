@@ -107,6 +107,20 @@ struct ContentView: View {
                 statusBadge
             }
 
+            HStack(spacing: 8) {
+                Image(systemName: "key.horizontal").font(.caption).foregroundStyle(.secondary)
+                TextField("签名服务器", text: $model.backendHost)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.caption, design: .monospaced))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                TextField("端口", text: $model.backendPort)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.caption, design: .monospaced))
+                    .keyboardType(.numberPad)
+                    .frame(width: 64)
+            }
+
             HStack(spacing: 10) {
                 Button {
                     Task { await model.start() }
