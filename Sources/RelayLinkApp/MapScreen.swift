@@ -23,6 +23,10 @@ struct ContentView: View {
             panel
         }
         .ignoresSafeArea(edges: .top)
+        // 打开就自动挂载：这是单用途工具，少一次点击就少一次来回。
+        .task {
+            if !model.running { await model.start() }
+        }
     }
 
     // MARK: - 地图
