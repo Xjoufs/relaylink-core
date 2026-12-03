@@ -224,10 +224,29 @@ class Relay:
         peer = writer.get_extra_info("peername")
         log(f"手机连入 {peer}")
         try:
-            request = await asyncio.wait_for(read_request(reader), 10)
-            if request is None:
-                log(f"{peer} 连上但没发请求就断开")
+            # 非 "RL" 开头的连接当浏览器探针处理：给一眼能看懂的应答。
+            try:
+                first = await asyncio.wait_for(reader.readexactly(2), 5)
+            except (asyncio.IncompleteReadError, ConnectionResetError):
+                first = b""
+            except asyncio.TimeoutError:
+                first = b""
+            if first != MAGIC:
+                body = b"relay ok\n"
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                    b"Content-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body
+                )
+                await writer.drain()
+                log(f"{peer} 收到非协议数据（{first!r}），已当作浏览器探针应答")
                 return
+            request = MAGIC + await asyncio.wait_for(reader.readexactly(3), 10)
+            request += b""
+            length = (request[3] << 8) | request[4]
+            if length > MAX_PAYLOAD:
+                log(f"{peer} 请求长度 {length} 超限")
+                return
+            request += await asyncio.wait_for(reader.readexactly(length), 10) if length else b""
             if self.slots.locked():
                 self.pool.rejected += 1
                 writer.write(encode_response(STATUS_BUSY, b"busy"))

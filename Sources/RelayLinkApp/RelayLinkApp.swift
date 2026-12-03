@@ -142,9 +142,10 @@ final class InjectionModel: ObservableObject {
     /// 握手轮次与下次重试时刻：失败不能每拍都重来，否则就是无限 SYN。
     private var handshakeRounds = 0
     /// 认证通过却没有收到开始定位的次数：用来把"永远不订阅"收敛成一个终态。
-    private var readyTimeouts = 0
+    private var readyIdleNoted = false
     private var retryHandshakeAt: Date?
     private var reattachScheduled = false
+    private var reattachRounds = 0
     /// 每次 start 一代；陈旧回调靠它识别自己已过期（跨线程，所以用加锁的小盒子）。
     private var generation = 0
     private let generationToken = GenerationToken()
@@ -326,12 +327,20 @@ final class InjectionModel: ObservableObject {
     /// 拆掉当前挂载并重新挂一次。宿主对旧端点已经记成"复位"状态，原地重发 SYN 只会继续收 RST。
     private func scheduleReattach() {
         guard !reattachScheduled else { return }
+        // 重挂能把被宿主复位的链路救回来，但必须有上限：否则就是"建连接→复位→再建"的死循环。
+        reattachRounds += 1
+        if reattachRounds > 4 {
+            note("链路反复被复位，停止自动重试（已重挂 \(reattachRounds - 1) 次）；请点停止再重来")
+            reattachScheduled = false
+            stop()
+            return
+        }
         reattachScheduled = true
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.reattachScheduled = false }
             self.note("重新挂载：先摘除再挂上")
-            await self.stop()
+            await self.stop(userInitiated: false)
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard !self.running else { return }
             await self.start()
@@ -386,19 +395,18 @@ final class InjectionModel: ObservableObject {
             }
         }
 
-        // #9 停在中间态没有兜底的话，用户只能点停止；给一条超时退路。
-        if session.phase == .negotiating || session.phase == .authenticating || session.phase == .ready {
-            // ready 也算中间态：认证通过后宿主不订阅（不发 0xFFFA）是和"链路已死"无法区分的一种状态，
-            // 不放超时就永远绿点亮着、一帧数据都不发。
-            if now.timeIntervalSince(phaseEnteredAt) > (session.phase == .ready ? 10 : 15) {
-                if session.phase == .ready {
-                    readyTimeouts += 1
-                    if readyTimeouts >= 5 {
-                        note("认证通过但宿主连续 \(readyTimeouts) 次不订阅开始定位，停止重试")
-                        stop()
-                        return
-                    }
-                }
+        // 中间态兜底：negotiating/authenticating 卡住要重来。
+        // ready 不一样——认证已经过了，宿主可能过几十秒才来订阅（它要等系统里真的有人取定位），
+        // 这时候把链路推倒重来只会让它永远拿不到首帧，所以 ready 只记一次日志、继续等。
+        if session.phase == .ready {
+            let idle = now.timeIntervalSince(phaseEnteredAt)
+            if idle > 60, !readyIdleNoted {
+                readyIdleNoted = true
+                note("认证已通过，等了 60 秒宿主仍未订阅开始定位（0xFFFA）；保持挂载，不动链路")
+            }
+        }
+        if session.phase == .negotiating || session.phase == .authenticating {
+            if now.timeIntervalSince(phaseEnteredAt) > 15 {
                 note("停在 \(session.phase.rawValue) 太久（宿主没有继续），重走识别")
                 // 只发 linkLost 不 reset 的话，下面的 !openedForLink 永远是 false，
                 // session 会永久停在 dormant 再也不重来。
@@ -411,7 +419,8 @@ final class InjectionModel: ObservableObject {
         emitLocationTick()
     }
 
-    func stop() {
+    func stop(userInitiated: Bool = true) {
+        if userInitiated { reattachRounds = 0 }
         // 新会话不能继承上一轮挂起的订阅请求：否则一进 ready 就伪造宿主订阅、直接开流，
         // 而 phase 一旦是 streaming，ready 的超时兜底就再也不会触发。
         pendingLocationRequest = false
@@ -423,7 +432,7 @@ final class InjectionModel: ObservableObject {
         setScreenAwake(false)
         authFailures = 0
         linkWasEstablished = false
-        readyTimeouts = 0
+        readyIdleNoted = false
         guardGeneration = nil
         if let handle {
             // 拆除要打框架的同步调用，不能压在主线程上。
@@ -558,7 +567,7 @@ final class InjectionModel: ObservableObject {
             phaseEnteredAt = Date()
             note("阶段 \(before.rawValue) -> \(session.phase.rawValue)")
             // 成功进到 ready/streaming 就把失败计数清掉，否则历史失败会累加成"一失败就停"。
-            if session.phase == .streaming { readyTimeouts = 0 }
+            if session.phase == .streaming { readyIdleNoted = false }
             if session.phase == .ready || session.phase == .streaming { authFailures = 0 }
             // 只有真正谈成（ready/streaming）才算这一轮成功；在 negotiating 上清零会让
             // 下面的 5 轮上限永远达不到，退化成无限重试。
