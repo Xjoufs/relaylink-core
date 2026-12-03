@@ -294,9 +294,9 @@ NSString * _Nullable RLXConnectionUUIDForEndpoint(id client, NSString *endpointU
 {
     SEL sel = NSSelectorFromString(@"connectionUUIDForEndpointWithUUID:");
     if (client == nil || endpointUUID == nil || ![client respondsToSelector:sel]) { return nil; }
-    id (^call)(id, SEL, id) = (id (^)(id, SEL, id))objc_msgSend;
-    id result = nil;
-    @try { result = call(client, sel, endpointUUID); } @catch (NSException *e) { return nil; }
+    // 与文件内既有写法一致：先 cast 到具体函数指针再调，不要用 block 类型 cast（ARC 会拒）。
+    typedef id (*RLXOneArgSend)(id, SEL, id);
+    id result = ((RLXOneArgSend)(void (*)(void))objc_msgSend)(client, sel, endpointUUID);
     return [result isKindOfClass:[NSString class]] ? (NSString *)result : nil;
 }
 
@@ -305,8 +305,8 @@ NSString * _Nullable RLXIdentifierForEndpoint(id client, NSString *endpointUUID)
 {
     SEL sel = NSSelectorFromString(@"identifierForEndpointWithUUID:");
     if (client == nil || endpointUUID == nil || ![client respondsToSelector:sel]) { return nil; }
-    id (^call)(id, SEL, id) = (id (^)(id, SEL, id))objc_msgSend;
-    id result = nil;
-    @try { result = call(client, sel, endpointUUID); } @catch (NSException *e) { return nil; }
+    // 与文件内既有写法一致：先 cast 到具体函数指针再调，不要用 block 类型 cast（ARC 会拒）。
+    typedef id (*RLXOneArgSend)(id, SEL, id);
+    id result = ((RLXOneArgSend)(void (*)(void))objc_msgSend)(client, sel, endpointUUID);
     return [result isKindOfClass:[NSString class]] ? (NSString *)result : nil;
 }
