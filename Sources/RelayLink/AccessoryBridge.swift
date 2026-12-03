@@ -404,14 +404,18 @@ public final class VirtualAccessory {
                                 "FirmwareVersionPending": "1.0",
                                 "HardwareVersion": "1.0",
                             ]
-                            let hasConnSetter = RLXResponds(client, "setAccessoryInfo:forConnectionWithUUID:")
-                            onTrace?("has setAccessoryInfo:forConnection=\(hasConnSetter ? 1 : 0)")
-                            if hasConnSetter {
-                                let ok = RLXSetAccessoryInfoForConnection(client, connectionInfoDict, handle)
-                                onTrace?("setAccessoryInfo(conn) -> \(ok)")
-                                let infoAfter = (RLXAccessoryInfo(client, handle) ?? "nil").prefix(200)
-                                onTrace?("conn accessory=\(infoAfter)")
+                            // 连接级写入只有两条有实测编码证据的路：addToDictionaryProperty 与
+                            // setProperty。setAccessoryInfo:forConnectionWithUUID: 在本机方法表里
+                            // 根本不存在（只有 forEndpoint 版本），所以不再尝试它。
+                            let added = RLXAddConnectionDictionaryProperty(client, "AccessoryInfo", connectionInfoDict, handle)
+                            onTrace?("addToDictionaryProperty(AccessoryInfo) -> \(added ? 1 : 0)")
+                            for (key, value) in connectionInfoDict {
+                                guard let key = key as? String, let value = value as? String else { continue }
+                                _ = RLXSetConnectionProperty(client, key, value, handle)
                             }
+                            // 成败一律看回读：这两个调用的返回值不携带成败信息。
+                            let infoAfter = (RLXConnectionProperties(client, handle) ?? "nil").prefix(300)
+                            onTrace?("conn properties=\(infoAfter)")
                             let accessoryInfo: NSDictionary = [
                                 "Name": "RelayLink Lab",
                                 "Model": "RL-1",
@@ -438,7 +442,7 @@ public final class VirtualAccessory {
                             // 唤起 => 派发路径通，卡在"上游没有数据"；不唤起 => 派发路径没接上。
                             let reverseProbe = Data([0xFF, 0x55, 0x02, 0x00, 0xEE, 0x11])
                             let reverseOK = RLXSendOutgoingData(client, reverseProbe, effectiveKey, handle)
-                            onTrace?("reverseProbe 6B sendOutgoing=\(reverseOK ? 1 : 0)")
+                            onTrace?("reverseProbe 6B sendOutgoing=\(reverseOK ? 1 : 0)（返回值不判成败）")
                             return effectiveKey
                         }
                     }
