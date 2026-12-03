@@ -4,6 +4,7 @@
 //  它只做四件事：装配件、建通道、把库的 Effect 变成线上字节、把界面上的按钮接到状态机。
 //  没有它就没有 IPA——framework 是装不进手机的。
 //
+import CoreLocation
 import SwiftUI
 import RelayLink
 
@@ -74,9 +75,15 @@ final class InjectionModel: ObservableObject {
     @Published private(set) var phase: String = "dormant"
     @Published private(set) var lines: [String] = []
 
-    /// 注入目标。真机上应当由 CLLocationManager 的地理编码结果填入；
-    /// 这里留一个上海坐标，避免为了跑通而引入定位权限的额外状态。
-    private let target = Position(latitude: 31.230_400, longitude: 121.473_700, altitude: 12.0)
+    /// 注入目标。地图上点一下就能改；没选过时用上海兜底，免得流程缺参数。
+    @Published var target = Position(latitude: 31.230_400, longitude: 121.473_700, altitude: 12.0)
+
+    func setTarget(_ coordinate: CLLocationCoordinate2D, label: String? = nil) {
+        target = Position(latitude: coordinate.latitude, longitude: coordinate.longitude, altitude: 12.0)
+        if let label { placeName = label }
+    }
+
+    @Published var placeName: String = "上海（默认）"
 
     private var session = Session()
     private var director = Director(mode: .passive)
@@ -227,40 +234,3 @@ final class InjectionModel: ObservableObject {
     }
 }
 
-struct ContentView: View {
-    @ObservedObject var model: InjectionModel
-
-    var body: some View {
-        VStack(spacing: 16) {
-            HStack {
-                Text(model.phase.uppercased())
-                    .font(.system(.title2, design: .monospaced))
-                Circle()
-                    .fill(model.running ? Color.green : Color.secondary)
-                    .frame(width: 10, height: 10)
-            }
-
-            HStack(spacing: 12) {
-                Button("挂载并开始") { Task { await model.start() } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.running)
-                Button("停止") { model.stop() }
-                    .buttonStyle(.bordered)
-                    .disabled(!model.running)
-            }
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(model.lines.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(.caption, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            }
-            .background(Color.secondary.opacity(0.08))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-        }
-        .padding()
-    }
-}
