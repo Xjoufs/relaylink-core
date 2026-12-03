@@ -162,8 +162,7 @@ public final class IAP2Link {
     private func sendSyn(now: Date) {
         // 版本 1、窗口 1、最大包 4096、重传 2000ms、累计应答 22ms、最多重传 5 次、累计应答上限 1，
         // 末尾三字节是请求的控制会话 (1, 0, 2)。
-        var offer: [UInt8] = [1, 1, 0x10, 0x00, 0x07, 0xD0, 0x00, 0x16, 5, 1, 1, 0, 2]
-        offer = offer
+        let offer: [UInt8] = [1, 1, 0x10, 0x00, 0x07, 0xD0, 0x00, 0x16, 5, 1, 1, 0, 2]
         sequence = sequence &+ 1
         let packet = IAP2Packet(flags: IAP2Flags.syn.rawValue,
                                 sequence: sequence,
@@ -257,8 +256,7 @@ public final class IAP2Link {
         if !isAck {
             peerSequence = packet.sequence
             sequence = sequence &+ 1
-            var reply: [UInt8] = [1, 1, 0x10, 0x00, 0x07, 0xD0, 0x00, 0x16, 5, 1, 1, 0, 2]
-            reply = reply
+            let reply: [UInt8] = [1, 1, 0x10, 0x00, 0x07, 0xD0, 0x00, 0x16, 5, 1, 1, 0, 2]
             let ackPacket = IAP2Packet(flags: IAP2Flags.syn.rawValue | IAP2Flags.ack.rawValue,
                                        sequence: sequence,
                                        acknowledgement: peerSequence,
