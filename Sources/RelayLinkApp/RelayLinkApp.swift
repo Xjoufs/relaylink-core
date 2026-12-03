@@ -127,9 +127,6 @@ final class InjectionModel: ObservableObject {
     private var handle: AccessoryHandle?
     private var attached = false
 
-    /// 探测（链路同步）阶段的进度。EE 10 是同步包，收到任一侧的同步包就可以开始协商。
-    private var probeSentAt: Date?
-    private var probeAttempts = 0
     /// 握手轮次与下次重试时刻：失败不能每拍都重来，否则就是无限 SYN。
     private var handshakeRounds = 0
     private var retryHandshakeAt: Date?
@@ -144,8 +141,6 @@ final class InjectionModel: ObservableObject {
     private let ioQueue = DispatchQueue(label: "com.xjoufs.relaylink.io")
     /// 回调在框架线程上触发，节拍在主 actor 上跑，用一个加锁的布尔传信。
     private let synced = SyncFlag()
-    private static let probeBytes: [UInt8] = [0xFF, 0x55, 0x02, 0x00, 0xEE, 0x10]
-    private static let syncRequest: [UInt8] = [0xFF, 0x55, 0x02, 0x00, 0xEE, 0x11]
 
     /// 认证用的私钥来源：签名在配件板子的安全芯片里做，App 只转发摘要。
     /// 板子默认热点地址 192.168.4.1:8765（HTTP 台架在 80，TCP 转发在 8765）。
@@ -192,12 +187,9 @@ final class InjectionModel: ObservableObject {
                 let bytes = [UInt8](payload)
                 let head = bytes.prefix(16).map { byte in String(format: "%02X", byte) }.joined(separator: " ")
                 AccessoryHandle.trace("inbound \(bytes.count)B: \(head)")
-                if bytes.count >= 6, Array(bytes.prefix(5)) == [0xFF, 0x55, 0x02, 0x00, 0xEE] {
-                    if bytes[5] == 0x11 {
-                        AccessoryHandle.trace("回链路同步 EE 10")
-                        handle.deliver([0xFF, 0x55, 0x02, 0x00, 0xEE, 0x10])
-                    }
-                    // 任何一侧的同步包都说明链路通了，可以进入协商。
+                // 只要收到合法 iAP2 帧，说明对端已经在跟我们说话了，同步阶段直接结束。
+                if bytes.count >= 2, bytes[0] == 0xFF, bytes[1] == 0x5A {
+                    if !synced.value { AccessoryHandle.trace("收到 iAP2 帧，同步完成") }
                     synced.set()
                 }
                 link.feed(bytes)
@@ -259,18 +251,9 @@ final class InjectionModel: ObservableObject {
     /// 300 ms 一拍：推进同步探测、推进链路重传、在定位阶段发流。
     private func tick() {
         let now = Date()
-        if !synced.value {
-            let due = probeSentAt.map { now.timeIntervalSince($0) >= 1.2 } ?? true
-            // 探测是链路同步的唯一入口，失败没有替代路径，所以一直发到有回应为止。
-            if due, probeAttempts < 30, let handle {
-                probeAttempts += 1
-                probeSentAt = now
-                if probeAttempts <= 3 || probeAttempts % 10 == 0 {
-                    AccessoryHandle.trace("发同步探测 \(probeAttempts)")
-                }
-                handle.deliver(Self.probeBytes)
-            }
-        } else if let link {
+        // 不再发 6 字节同步探测：对端的 iAP2 解析器会把这种裸字节当噪声，
+        // 正确做法是我们自己先发 SYN 协商链路参数。
+        if let link {
             switch link.phase {
             case .idle:
                 AccessoryHandle.trace("同步完成，发起链路协商")
@@ -319,8 +302,6 @@ final class InjectionModel: ObservableObject {
         running = false
         attached = false
         synced.clear()
-        probeSentAt = nil
-        probeAttempts = 0
         handshakeRounds = 0
         retryHandshakeAt = nil
         locationTicks = 0
