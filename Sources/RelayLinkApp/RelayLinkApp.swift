@@ -326,7 +326,8 @@ final class InjectionModel: ObservableObject {
                 guard let self, let backend = self.signingBackend else { return }
                 do {
                     let chain = try await backend.certificate()
-                    self.send(SessionMessage.certificate.rawValue, body: chain)
+                    // 证书/签名也是参数：编号 0 + 数据，裸字节宿主认不出来。
+                    self.send(SessionMessage.certificate.rawValue, body: IAP2Payload.parameter(0, chain))
                     self.note("回证书 \(chain.count)B")
                 } catch {
                     self.note("取证书失败：\(error)")
@@ -335,16 +336,17 @@ final class InjectionModel: ObservableObject {
             }
 
         case SessionMessage.challenge.rawValue:
-            guard message.body.count == 32 else {
-                note("挑战长度不对：\(message.body.count)")
+            let challenge = IAP2Payload.firstParameter(message.body) ?? message.body
+            guard challenge.count == 32 else {
+                note("挑战长度不对：\(challenge.count)")
                 send(SessionMessage.authenticationFailed.rawValue, body: [0x03])
                 return
             }
             Task { [weak self] in
                 guard let self, let backend = self.signingBackend else { return }
                 do {
-                    let signature = try await backend.sign(digest: message.body)
-                    self.send(SessionMessage.challengeResponse.rawValue, body: signature)
+                    let signature = try await backend.sign(digest: challenge)
+                    self.send(SessionMessage.challengeResponse.rawValue, body: IAP2Payload.parameter(0, signature))
                     self.note("回签名 \(signature.count)B")
                 } catch {
                     self.note("签名失败：\(error)")

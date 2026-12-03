@@ -68,6 +68,25 @@ public enum IAP2Payload {
         return body
     }
 
+    /// 反向解析：把消息体拆成参数表。长度字段包含它自己的 4 字节头。
+    public static func parse(_ body: [UInt8]) -> [(identifier: UInt16, data: [UInt8])] {
+        var result: [(identifier: UInt16, data: [UInt8])] = []
+        var offset = 0
+        while offset + 4 <= body.count {
+            let total = Int(body[offset]) << 8 | Int(body[offset + 1])
+            let identifier = UInt16(body[offset + 2]) << 8 | UInt16(body[offset + 3])
+            guard total >= 4, offset + total <= body.count else { return result }
+            result.append((identifier, Array(body[(offset + 4)..<(offset + total)])))
+            offset += total
+        }
+        return result
+    }
+
+    /// 取编号 0 的第一个参数（挑战、证书、签名都装在这里）。
+    public static func firstParameter(_ body: [UInt8], identifier: UInt16 = 0) -> [UInt8]? {
+        parse(body).first { $0.identifier == identifier }?.data
+    }
+
     /// 0xFFFB 定位信息的负载：每条语句一个编号 0 的文本参数。
     public static func location(sentences: [String]) -> [UInt8] {
         var body: [UInt8] = []
