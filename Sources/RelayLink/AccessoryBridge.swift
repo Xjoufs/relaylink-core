@@ -350,14 +350,9 @@ public final class VirtualAccessory {
                                 if let text = created as? NSString { return text as String }
                                 return nil
                             }()
-                            let endpointPart: String = {
-                                if let text = createdString, text.contains("_") {
-                                    return String(text.split(separator: "_").last.map(String.init) ?? text)
-                                }
-                                if let text = createdString { return text }
-                                return live.first ?? trial
-                            }()
-                            let effectiveKey = "\(handle)_\(endpointPart)"
+                            // 方法表已证实：processIncomingData / setAccessoryInfo 收的是**裸端点 UUID**
+                            // （createEndpoint 的返回值），拼接 "<conn>_<ep>" 是我加的错，daemon 会报 not owned。
+                            let effectiveKey: String = createdString ?? live.first ?? trial
                             endpointIdentifier = effectiveKey
                             onTrace?("endpointKey=\(effectiveKey)")
                             // 诊断：把 ACCTransportClient 与 serverConnection 两个对象的方法表摊出来，
