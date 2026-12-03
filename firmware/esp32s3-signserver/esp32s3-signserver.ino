@@ -1,4 +1,4 @@
-// ESP32-S3 签名服务器：把 MFi 认证协处理器变成一个可以远程调用的签名端点。
+﻿// ESP32-S3 签名服务器：把 MFi 认证协处理器变成一个可以远程调用的签名端点。
 //
 // 为什么要这个：
 //   私钥在芯片里出不来，所以"签名"这件事只能发生在芯片旁边。
@@ -28,7 +28,7 @@ static const char *WIFI_PASS = "92190593";
 
 // 拨出模式：填了服务器地址，板子就主动连出去（家里的板子 → 云端中继）。
 // 留空 "" 时退回被动监听，台架与热点模式照旧可用。
-static const char *SERVER_HOST = "192.168.31.101";   // 台架先连本机，上线时换成 VPS 域名
+static const char *SERVER_HOST = "23.27.201.56";   // VPS（主动拨出：板子连出去，家里不需要公网 IP）
 static const uint16_t SERVER_PORT = 8766;
 
 static const uint16_t TCP_PORT = 8765;
@@ -61,6 +61,8 @@ static const uint8_t STATUS_NO_WIFI = 3;
 static WiFiServer server(TCP_PORT);
 static WiFiServer httpServer(80);       // 台架用：手机连热点后开浏览器就能验，不必装工具
 static bool gApMode = false;            // 热点模式下 WiFi.status() 永远不是 WL_CONNECTED
+static uint32_t gWifiRetryAt = 0;         // 断线重连的下一次时间点
+static uint32_t gWifiTries = 0;           // 重连次数，日志里看它有没有一直失败
 static WiFiClient gBoard;               // 拨出模式下的常连接：中继把它当板子链路
 static uint32_t gBoardRetryAt = 0;      // 下次允许拨号的时间点（指数退避）
 static uint32_t gBoardBackoff = 2000;
@@ -479,9 +481,9 @@ static void connectWiFi() {
     Serial.printf("TCP: 监听 %u\n", TCP_PORT);
     Serial.printf("HTTP: http://%s/\n", WiFi.localIP().toString().c_str());
   } else {
-    Serial.println("WIFI: 失败，TCP 服务不启动");
-    // 连不上就地把 2.4G 扫一遍打出来：多半是名字拼写、5G 专网、或密码不对
-    WiFi.disconnect(true);
+    // 绝不能在这里 disconnect(true)：那会把 STA 状态机停掉，之后 loop 里的重连全部无效，
+    // 结果就是一次开机没连上路由器 -> 永久离线，只能断电（代码审查 P0）。
+    Serial.println("WIFI: 首次没连上，转后台重连；先扫一遍 2.4G 方便核对名字/密码");
     WiFi.mode(WIFI_STA);
     delay(600);
     int found = -1;
@@ -496,6 +498,8 @@ static void connectWiFi() {
                     (int)WiFi.encryptionType(index));
     }
     WiFi.scanDelete();
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    gWifiRetryAt = millis() + 10000;
   }
 }
 
@@ -584,6 +588,14 @@ void setup() {
 
 void loop() {
   handleSerial();
+
+  // 断线重连：WiFi 栈自己也会试，但它遇到 AP 不在、认证失败这类情况会停手，必须由我们定期踢一脚。
+  if (!gApMode && WiFi.status() != WL_CONNECTED && (int32_t)(millis() - gWifiRetryAt) >= 0) {
+    gWifiRetryAt = millis() + 10000;
+    ++gWifiTries;
+    Serial.printf("WIFI: 重连第 %u 次\n", (unsigned)gWifiTries);
+    WiFi.reconnect();
+  }
 
   // 拨出模式：连上就一直用同一条 TCP 服务请求，断了按指数退避重拨。
   if (serverConfigured() && WiFi.status() == WL_CONNECTED) {
