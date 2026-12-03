@@ -329,9 +329,10 @@ public final class VirtualAccessory {
                                                                   publish)
                         let now = RLXEndpointUUIDs(client, handle) as? [String] ?? []
                         onTrace?("  -> created=\(created == nil ? "nil" : "obj") endpoints=\(now.count)")
-                        if created != nil || now.contains(where: {
-                            $0.caseInsensitiveCompare(trial) == .orderedSame
-                        }) {
+                        // daemon 的端点键是"<connectionUUID>_<endpointUUID>"，不是裸 UUID；
+                        // 之前拿自己编的 trial 去调 setAccessoryInfo，daemon 直接回 didn't find endpointUUID。
+                        let endpointKey = now.first(where: { $0.hasSuffix(trial) }) ?? trial
+                        if created != nil || !endpointKey.isEmpty {
                             resolvedTransport = transport
                             resolvedProtocol = proto
                             resolvedConnectionHandle = handle
@@ -356,19 +357,19 @@ public final class VirtualAccessory {
                             ]
                             // setAccessoryInfo 直接拒收（false）说明 dict 形状不对或时机不对，
                             // 那就把同族的写入口一个个试过去，每个都留痕。
-                            onTrace?("setAccessoryInfo(dict) -> \(RLXSetAccessoryInfo(client, accessoryInfo, trial))")
-                            onTrace?("setAccessoryInfo(empty) -> \(RLXSetAccessoryInfo(client, NSDictionary(), trial))")
-                            onTrace?("setProperties(dict) -> \(RLXSetEndpointProperties(client, accessoryInfo, trial))")
+                            onTrace?("endpointKey=\(endpointKey)")
+                            onTrace?("setAccessoryInfo(dict) -> \(RLXSetAccessoryInfo(client, accessoryInfo, endpointKey))")
+                            onTrace?("setProperties(dict) -> \(RLXSetEndpointProperties(client, accessoryInfo, endpointKey))")
                             for key in ["Name", "Model", "Manufacturer", "SerialNumber"] {
                                 let value = (accessoryInfo[key] as? String) ?? ""
-                                onTrace?("setProperty(\(key)) -> \(RLXSetEndpointProperty(client, key, value, trial))")
+                                onTrace?("setProperty(\(key)) -> \(RLXSetEndpointProperty(client, key, value, endpointKey))")
                             }
-                            onTrace?("endpoint accessory=\((RLXAccessoryInfoForEndpoint(client, trial) ?? "nil").prefix(200))")
-                            onTrace?("endpoint props=\((RLXEndpointProperties(client, trial) ?? "nil").prefix(300))")
+                            onTrace?("endpoint accessory=\((RLXAccessoryInfoForEndpoint(client, endpointKey) ?? "nil").prefix(200))")
+                            onTrace?("endpoint props=\((RLXEndpointProperties(client, endpointKey) ?? "nil").prefix(300))")
                             // 只读不写：把 Swift 闭包装进 NSDictionary 传给 ObjC 会把进程打死
                             // （2026-12-03 15:26 那次 CODESIGNING/Invalid Page 就是它）。
                             onTrace?("handlers=\((RLXEndpointDataOutHandlers(client) ?? "nil").prefix(160))")
-                            return trial
+                            return endpointKey
                         }
                     }
                 }

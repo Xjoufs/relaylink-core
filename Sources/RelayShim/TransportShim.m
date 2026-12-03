@@ -186,8 +186,11 @@ id _Nullable RLXCreateEndpointPublishing(id client,
         };
         dataOutHandler = noop;
     }
+    // 关键：block 必须 heap 化。Swift 传进来的闭包桥接成 block 后可能还是栈上的，
+    // 框架若只存指针，函数返回后就是悬垂指针 —— 表现为 handlers 为空、宿主永远不回数据。
+    void (^handler)(NSString *, NSString *, NSData *) = [dataOutHandler copy];
     return ((id (*)(id, SEL, int, int, id, id, id, BOOL))(void (*)(void))objc_msgSend)(
-        client, selector, (int)transportType, (int)protocolIdentifier, identifier, dataOutHandler, connectionUUID, publishConnection);
+        client, selector, (int)transportType, (int)protocolIdentifier, identifier, handler, connectionUUID, publishConnection);
 }
 NSArray<NSString *> * _Nullable RLXEndpointUUIDs(id client, NSString *connectionUUID) {
     SEL selector = NSSelectorFromString(@"endpointUUIDsForConnectionWithUUID:");
