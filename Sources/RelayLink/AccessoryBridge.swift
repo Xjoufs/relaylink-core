@@ -383,10 +383,10 @@ public final class VirtualAccessory {
                             onTrace?("map conn->ident=\(RLXIdentifierForConnection(client, handle) ?? "nil")")
                             // 诊断：把 ACCTransportClient 与 serverConnection 两个对象的方法表摊出来，
                             // 看 daemon 到底把 processIncomingData 挂在谁身上（ownership 检查失败的线索）。
-                            onTrace?(RLXClassMethodCensus(NSStringFromClass(type(of: client) as AnyClass), 200))
+                            onTrace?(RLXClassMethodCensus(NSStringFromClass(type(of: client) as AnyClass), 200) ?? "nil")
                             if let serverObject = RLXServerConnection(client) as? NSObject {
                                 onTrace?("serverObj=\(type(of: serverObject))")
-                                onTrace?(RLXClassMethodCensus(NSStringFromClass(type(of: serverObject) as AnyClass), 200))
+                                onTrace?(RLXClassMethodCensus(NSStringFromClass(type(of: serverObject) as AnyClass), 200) ?? "nil")
                             } else {
                                 onTrace?("serverObj=nil")
                             }
