@@ -1,5 +1,15 @@
 #import "TransportShim.h"
 
+// 框架可能只做 assign 式保存：block 必须由我们一直强持有到端点销毁。
+static NSMutableDictionary<NSString *, id> *RLXHandlerStore(void)
+{
+    static NSMutableDictionary<NSString *, id> *store = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ store = [NSMutableDictionary dictionary]; });
+    return store;
+}
+
+
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <stdlib.h>
@@ -14,31 +24,56 @@ typedef BOOL (*RLXBoolTwoArg)(id, SEL, NSData *, NSString *);
 typedef void (*RLXVoidOneArg)(id, SEL, NSString *);
 
 Class _Nullable RLXClassNamed(NSString *className) {
-    return NSClassFromString(className);
+    @try {
+        return NSClassFromString(className);
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXClassNamed 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
 id _Nullable RLXSharedClient(Class cls) {
-    if (cls == Nil) { return nil; }
-    SEL selector = NSSelectorFromString(@"sharedClient");
-    if (![(id)cls respondsToSelector:selector]) { return nil; }
-    return ((RLXZeroArg)(void (*)(void))objc_msgSend)((id)cls, selector);
+    @try {
+        if (cls == Nil) { return nil; }
+        SEL selector = NSSelectorFromString(@"sharedClient");
+        if (![(id)cls respondsToSelector:selector]) { return nil; }
+        return ((RLXZeroArg)(void (*)(void))objc_msgSend)((id)cls, selector);
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXSharedClient 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
 id _Nullable RLXServerConnection(id client) {
-    SEL selector = NSSelectorFromString(@"serverConnection");
-    if (![client respondsToSelector:selector]) { return nil; }
-    return ((RLXZeroArg)(void (*)(void))objc_msgSend)(client, selector);
+    @try {
+        SEL selector = NSSelectorFromString(@"serverConnection");
+        if (![client respondsToSelector:selector]) { return nil; }
+        return ((RLXZeroArg)(void (*)(void))objc_msgSend)(client, selector);
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXServerConnection 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
 void RLXLaunchServer(id client) {
-    SEL selector = NSSelectorFromString(@"launchServer");
-    if (![client respondsToSelector:selector]) { return; }
-    ((void (*)(id, SEL))(void (*)(void))objc_msgSend)(client, selector);
+    @try {
+        SEL selector = NSSelectorFromString(@"launchServer");
+        if (![client respondsToSelector:selector]) { return; }
+        ((void (*)(id, SEL))(void (*)(void))objc_msgSend)(client, selector);
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXLaunchServer 抛了 %@: %@", exception.name, exception.reason);
+    }
 }
 
-id _Nullable RLXCreateConnection(id client, unsigned int transportType, NSString *identifier) {    SEL selector = NSSelectorFromString(@"createConnectionWithType:andIdentifier:");
+id _Nullable RLXCreateConnection(id client, unsigned int transportType, NSString *identifier) {
+    @try {    SEL selector = NSSelectorFromString(@"createConnectionWithType:andIdentifier:");
     if (![client respondsToSelector:selector]) { return nil; }
     return ((RLXTwoArg)(void (*)(void))objc_msgSend)(client, selector, transportType, identifier);
+
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXCreateConnection 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
 id _Nullable RLXCreateEndpoint(id client,
@@ -46,6 +81,7 @@ id _Nullable RLXCreateEndpoint(id client,
                                unsigned int protocolIdentifier,
                                NSString *identifier,
                                NSString *connectionIdentifier) {
+    @try {
     SEL selector = NSSelectorFromString(@"createEndpointWithTransportType:andProtocol:andIdentifier:forConnection:");
     if (![client respondsToSelector:selector]) { return nil; }
     return ((RLXFourArg)(void (*)(void))objc_msgSend)(client,
@@ -54,71 +90,112 @@ id _Nullable RLXCreateEndpoint(id client,
                                                       protocolIdentifier,
                                                       identifier,
                                                       connectionIdentifier);
+
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXCreateEndpoint 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
 BOOL RLXProcessIncomingData(id client, NSData *data, NSString *endpointIdentifier) {
-    SEL selector = NSSelectorFromString(@"processIncomingData:forEndpointWithUUID:");
-    if (![client respondsToSelector:selector]) { return NO; }
-    ((RLXBoolTwoArg)(void (*)(void))objc_msgSend)(client, selector, data, endpointIdentifier);
-    return YES;
+    @try {
+        SEL selector = NSSelectorFromString(@"processIncomingData:forEndpointWithUUID:");
+        if (![client respondsToSelector:selector]) { return NO; }
+        ((RLXBoolTwoArg)(void (*)(void))objc_msgSend)(client, selector, data, endpointIdentifier);
+        return YES;
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXProcessIncomingData 抛了 %@: %@", exception.name, exception.reason);
+        return NO;
+    }
 }
 
 void RLXDestroyEndpoint(id client, NSString *endpointIdentifier) {
-    SEL selector = NSSelectorFromString(@"destroyEndpointWithUUID:");
-    if (![client respondsToSelector:selector]) { return; }
-    ((RLXVoidOneArg)(void (*)(void))objc_msgSend)(client, selector, endpointIdentifier);
+    @try {
+        SEL selector = NSSelectorFromString(@"destroyEndpointWithUUID:");
+        if (![client respondsToSelector:selector]) { return; }
+        ((RLXVoidOneArg)(void (*)(void))objc_msgSend)(client, selector, endpointIdentifier);
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXDestroyEndpoint 抛了 %@: %@", exception.name, exception.reason);
+    }
 }
 
 void RLXDestroyConnection(id client, NSString *connectionIdentifier) {
-    SEL selector = NSSelectorFromString(@"destroyConnectionWithUUID:");
-    if (![client respondsToSelector:selector]) { return; }
-    ((RLXVoidOneArg)(void (*)(void))objc_msgSend)(client, selector, connectionIdentifier);
+    @try {
+        SEL selector = NSSelectorFromString(@"destroyConnectionWithUUID:");
+        if (![client respondsToSelector:selector]) { return; }
+        ((RLXVoidOneArg)(void (*)(void))objc_msgSend)(client, selector, connectionIdentifier);
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXDestroyConnection 抛了 %@: %@", exception.name, exception.reason);
+    }
 }
 
 NSArray<NSString *> *RLXClassNamesContaining(NSArray<NSString *> *needles) {
-    unsigned int count = 0;
-    Class *classes = objc_copyClassList(&count);
-    NSMutableArray<NSString *> *out = [NSMutableArray array];
-    if (classes == NULL) { return out; }
-    for (unsigned int i = 0; i < count; i++) {
-        const char *raw = class_getName(classes[i]);
-        if (raw == NULL) { continue; }
-        NSString *name = [NSString stringWithUTF8String:raw];
-        if (name == nil) { continue; }
-        for (NSString *needle in needles) {
-            if (needle.length > 0 && [name containsString:needle]) {
-                [out addObject:name];
-                break;
+    @try {
+        unsigned int count = 0;
+        Class *classes = objc_copyClassList(&count);
+        NSMutableArray<NSString *> *out = [NSMutableArray array];
+        if (classes == NULL) { return out; }
+        for (unsigned int i = 0; i < count; i++) {
+            const char *raw = class_getName(classes[i]);
+            if (raw == NULL) { continue; }
+            NSString *name = [NSString stringWithUTF8String:raw];
+            if (name == nil) { continue; }
+            for (NSString *needle in needles) {
+                if (needle.length > 0 && [name containsString:needle]) {
+                    [out addObject:name];
+                    break;
+                }
             }
         }
+        free(classes);
+        return out;
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXClassNamesContaining 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
     }
-    free(classes);
-    return out;
 }
 BOOL RLXInstanceRespondsTo(id object, NSString *selectorName) {
-    if (object == nil || selectorName.length == 0) { return NO; }
-    return [object respondsToSelector:NSSelectorFromString(selectorName)];
+    @try {
+        if (object == nil || selectorName.length == 0) { return NO; }
+        return [object respondsToSelector:NSSelectorFromString(selectorName)];
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXInstanceRespondsTo 抛了 %@: %@", exception.name, exception.reason);
+        return NO;
+    }
 }
 
 id RLXCreateEndpointNamed(id client, NSString *selectorName,
                           unsigned transportType, unsigned protocolIdentifier,
                           NSString *identifier, id connection) {
+    @try {
     SEL selector = NSSelectorFromString(selectorName);
     if (![client respondsToSelector:selector]) { return nil; }
     return ((id (*)(id, SEL, unsigned, unsigned, id, id))(void (*)(void))objc_msgSend)(
         client, selector, transportType, protocolIdentifier, identifier, connection);
+
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXCreateEndpointNamed 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
 id RLXCreateEndpointNamedThree(id client, NSString *selectorName,
                                unsigned transportType, unsigned protocolIdentifier,
                                NSString *identifier) {
+    @try {
     SEL selector = NSSelectorFromString(selectorName);
     if (![client respondsToSelector:selector]) { return nil; }
     return ((id (*)(id, SEL, unsigned, unsigned, id))(void (*)(void))objc_msgSend)(
         client, selector, transportType, protocolIdentifier, identifier);
+
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXCreateEndpointNamedThree 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
-NSArray<NSString *> *RLXInstanceMethodNames(NSString *className, NSArray<NSString *> *needles) {    NSMutableArray<NSString *> *out = [NSMutableArray array];
+NSArray<NSString *> *RLXInstanceMethodNames(NSString *className, NSArray<NSString *> *needles) {
+    @try {    NSMutableArray<NSString *> *out = [NSMutableArray array];
     Class cls = NSClassFromString(className);
     if (cls == Nil) { return out; }
     unsigned int count = 0;
@@ -138,33 +215,43 @@ NSArray<NSString *> *RLXInstanceMethodNames(NSString *className, NSArray<NSStrin
     }
     free(methods);
     return out;
+
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXInstanceMethodNames 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
 NSString *RLXClassMethodCensus(NSString *className, NSUInteger methodLimit) {
-    Class cls = NSClassFromString(className);
-    if (cls == Nil) {
-        return [NSString stringWithFormat:@"(类 %@ 不存在)", className];
-    }
-    NSMutableString *out = [NSMutableString string];
-    [out appendFormat:@"### %@\n", className];
-    NSUInteger budget = methodLimit;
-    // 先类方法，再实例方法；两条路径都可能藏着建端点的入口。
-    Class carriers[2] = { object_getClass(cls), cls };
-    const char *marks[2] = { "+", "-" };
-    for (int pass = 0; pass < 2; pass++) {
-        unsigned int count = 0;
-        Method *methods = class_copyMethodList(carriers[pass], &count);
-        if (methods == NULL) { continue; }
-        for (unsigned int i = 0; i < count && budget > 0; i++, budget--) {
-            const char *rawName = sel_getName(method_getName(methods[i]));
-            const char *rawTypes = method_getTypeEncoding(methods[i]);
-            NSString *name = rawName ? [NSString stringWithUTF8String:rawName] : @"?";
-            NSString *types = rawTypes ? [NSString stringWithUTF8String:rawTypes] : @"?";
-            [out appendFormat:@"%s %@ %@\n", marks[pass], name, types];
+    @try {
+        Class cls = NSClassFromString(className);
+        if (cls == Nil) {
+            return [NSString stringWithFormat:@"(类 %@ 不存在)", className];
         }
-        free(methods);
+        NSMutableString *out = [NSMutableString string];
+        [out appendFormat:@"### %@\n", className];
+        NSUInteger budget = methodLimit;
+        // 先类方法，再实例方法；两条路径都可能藏着建端点的入口。
+        Class carriers[2] = { object_getClass(cls), cls };
+        const char *marks[2] = { "+", "-" };
+        for (int pass = 0; pass < 2; pass++) {
+            unsigned int count = 0;
+            Method *methods = class_copyMethodList(carriers[pass], &count);
+            if (methods == NULL) { continue; }
+            for (unsigned int i = 0; i < count && budget > 0; i++, budget--) {
+                const char *rawName = sel_getName(method_getName(methods[i]));
+                const char *rawTypes = method_getTypeEncoding(methods[i]);
+                NSString *name = rawName ? [NSString stringWithUTF8String:rawName] : @"?";
+                NSString *types = rawTypes ? [NSString stringWithUTF8String:rawTypes] : @"?";
+                [out appendFormat:@"%s %@ %@\n", marks[pass], name, types];
+            }
+            free(methods);
+        }
+        return out;
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXClassMethodCensus 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
     }
-    return out;
 }
 id _Nullable RLXCreateEndpointPublishing(id client,
                                          unsigned int transportType,
@@ -173,6 +260,7 @@ id _Nullable RLXCreateEndpointPublishing(id client,
                                          void (^ _Nullable dataOutHandler)(NSString *, NSString *, NSData *),
                                          NSString *connectionUUID,
                                          BOOL publishConnection) {
+    @try {
     SEL selector = NSSelectorFromString(
         @"createEndpointWithTransportType:andProtocol:andIdentifier:andDataOutHandler:forConnectionWithUUID:publishConnection:");
     if (![client respondsToSelector:selector]) { return nil; }
@@ -191,101 +279,178 @@ id _Nullable RLXCreateEndpointPublishing(id client,
     void (^handler)(NSString *, NSString *, NSData *) = [dataOutHandler copy];
     return ((id (*)(id, SEL, int, int, id, id, id, BOOL))(void (*)(void))objc_msgSend)(
         client, selector, (int)transportType, (int)protocolIdentifier, identifier, handler, connectionUUID, publishConnection);
+
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXCreateEndpointPublishing 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 NSArray<NSString *> * _Nullable RLXEndpointUUIDs(id client, NSString *connectionUUID) {
-    SEL selector = NSSelectorFromString(@"endpointUUIDsForConnectionWithUUID:");
-    if (![client respondsToSelector:selector]) { return nil; }
-    id value = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
-    if (value == nil) { return nil; }
-    // 实测这里回的是 NSSet 而不是 NSArray：直接按 NSArray 桥接会在 objectAtIndex: 上崩掉。
-    if ([value isKindOfClass:[NSSet class]]) {
-        return (NSArray<NSString *> *)[(NSSet *)value allObjects];
+    @try {
+        SEL selector = NSSelectorFromString(@"endpointUUIDsForConnectionWithUUID:");
+        if (![client respondsToSelector:selector]) { return nil; }
+        id value = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
+        if (value == nil) { return nil; }
+        // 实测这里回的是 NSSet 而不是 NSArray：直接按 NSArray 桥接会在 objectAtIndex: 上崩掉。
+        if ([value isKindOfClass:[NSSet class]]) {
+            return (NSArray<NSString *> *)[(NSSet *)value allObjects];
+        }
+        if ([value isKindOfClass:[NSArray class]]) {
+            return (NSArray<NSString *> *)value;
+        }
+        return nil;
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXEndpointUUIDs 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
     }
-    if ([value isKindOfClass:[NSArray class]]) {
-        return (NSArray<NSString *> *)value;
-    }
-    return nil;
 }
 BOOL RLXSendOutgoingData(id client, NSData *data, NSString *endpointUUID, NSString *connectionUUID) {
-    SEL selector = NSSelectorFromString(@"sendOutgoingData:forEndpointWithUUID:connectionUUID:withReply:");
-    if (![client respondsToSelector:selector]) { return NO; }
-    // 实测 encoding：v48@0:8@16@24@32@?40 —— 返回 void，末参是 reply block；传 nil 表示不需要回执。
-    ((void (*)(id, SEL, id, id, id, id))(void (*)(void))objc_msgSend)(
-        client, selector, data, endpointUUID, connectionUUID, nil);
-    return YES;
+    @try {
+        SEL selector = NSSelectorFromString(@"sendOutgoingData:forEndpointWithUUID:connectionUUID:withReply:");
+        if (![client respondsToSelector:selector]) { return NO; }
+        // 实测 encoding：v48@0:8@16@24@32@?40 —— 返回 void，末参是 reply block；传 nil 表示不需要回执。
+        ((void (*)(id, SEL, id, id, id, id))(void (*)(void))objc_msgSend)(
+            client, selector, data, endpointUUID, connectionUUID, nil);
+        return YES;
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXSendOutgoingData 抛了 %@: %@", exception.name, exception.reason);
+        return NO;
+    }
 }
 
 void RLXSetEndpointDataOutHandlers(id client, id handlers) {
-    SEL selector = NSSelectorFromString(@"setEndpointDataOutHandlers:");
-    if (![client respondsToSelector:selector]) { return; }
-    ((void (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, handlers);
+    @try {
+        // 框架若是 assign 式保存，登记完这个 block 的生命周期就归我们了：
+        // 必须在本地强持有到进程结束，否则第一次回调就是野指针。
+        @synchronized (RLXHandlerStore()) {
+            [RLXHandlerStore() removeAllObjects];
+            if (handlers != nil) {
+                [RLXHandlerStore() setObject:handlers forKey:@"handlers"];
+            }
+        }
+        SEL selector = NSSelectorFromString(@"setEndpointDataOutHandlers:");
+        if (![client respondsToSelector:selector]) { return; }
+        ((void (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, handlers);
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXSetEndpointDataOutHandlers 抛了 %@: %@", exception.name, exception.reason);
+    }
 }
 
 NSString * _Nullable RLXEndpointDataOutHandlers(id client) {
-    SEL selector = NSSelectorFromString(@"endpointDataOutHandlers");
-    if (![client respondsToSelector:selector]) { return nil; }
-    id value = ((id (*)(id, SEL))(void (*)(void))objc_msgSend)(client, selector);
-    return value == nil ? nil : [value description];
+    @try {
+        SEL selector = NSSelectorFromString(@"endpointDataOutHandlers");
+        if (![client respondsToSelector:selector]) { return nil; }
+        id value = ((id (*)(id, SEL))(void (*)(void))objc_msgSend)(client, selector);
+        return value == nil ? nil : [value description];
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXEndpointDataOutHandlers 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
 BOOL RLXSetEndpointProperty(id client, NSString *key, id value, NSString *endpointUUID) {
-    SEL selector = NSSelectorFromString(@"setProperty:value:forEndpointWithUUID:");
-    if (![client respondsToSelector:selector]) { return NO; }
-    return ((BOOL (*)(id, SEL, id, id, id))(void (*)(void))objc_msgSend)(client, selector, key, value, endpointUUID);
+    @try {
+        SEL selector = NSSelectorFromString(@"setProperty:value:forEndpointWithUUID:");
+        if (![client respondsToSelector:selector]) { return NO; }
+        return ((BOOL (*)(id, SEL, id, id, id))(void (*)(void))objc_msgSend)(client, selector, key, value, endpointUUID);
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXSetEndpointProperty 抛了 %@: %@", exception.name, exception.reason);
+        return NO;
+    }
 }
 
 BOOL RLXSetEndpointProperties(id client, id properties, NSString *endpointUUID) {
-    SEL selector = NSSelectorFromString(@"setProperties:forEndpointWithUUID:");
-    if (![client respondsToSelector:selector]) { return NO; }
-    return ((BOOL (*)(id, SEL, id, id))(void (*)(void))objc_msgSend)(client, selector, properties, endpointUUID);
+    @try {
+        SEL selector = NSSelectorFromString(@"setProperties:forEndpointWithUUID:");
+        if (![client respondsToSelector:selector]) { return NO; }
+        return ((BOOL (*)(id, SEL, id, id))(void (*)(void))objc_msgSend)(client, selector, properties, endpointUUID);
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXSetEndpointProperties 抛了 %@: %@", exception.name, exception.reason);
+        return NO;
+    }
 }
 
 NSString * _Nullable RLXEndpointProperties(id client, NSString *endpointUUID) {
-    SEL selector = NSSelectorFromString(@"propertiesForEndpointWithUUID:");
-    if (![client respondsToSelector:selector]) { return nil; }
-    id value = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, endpointUUID);
-    return value == nil ? nil : [value description];
+    @try {
+        SEL selector = NSSelectorFromString(@"propertiesForEndpointWithUUID:");
+        if (![client respondsToSelector:selector]) { return nil; }
+        id value = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, endpointUUID);
+        return value == nil ? nil : [value description];
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXEndpointProperties 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
 NSString * _Nullable RLXAccessoryInfoForEndpoint(id client, NSString *endpointUUID) {
-    SEL selector = NSSelectorFromString(@"accessoryInfoForEndpointWithUUID:");
-    if (![client respondsToSelector:selector]) { return nil; }
-    id value = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, endpointUUID);
-    return value == nil ? nil : [value description];
+    @try {
+        SEL selector = NSSelectorFromString(@"accessoryInfoForEndpointWithUUID:");
+        if (![client respondsToSelector:selector]) { return nil; }
+        id value = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, endpointUUID);
+        return value == nil ? nil : [value description];
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXAccessoryInfoForEndpoint 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
 BOOL RLXSetAccessoryInfo(id client, id info, NSString *endpointUUID) {
-    SEL selector = NSSelectorFromString(@"setAccessoryInfo:forEndpointWithUUID:");
-    if (![client respondsToSelector:selector]) { return NO; }
-    return ((BOOL (*)(id, SEL, id, id))(void (*)(void))objc_msgSend)(client, selector, info, endpointUUID);
+    @try {
+        SEL selector = NSSelectorFromString(@"setAccessoryInfo:forEndpointWithUUID:");
+        if (![client respondsToSelector:selector]) { return NO; }
+        return ((BOOL (*)(id, SEL, id, id))(void (*)(void))objc_msgSend)(client, selector, info, endpointUUID);
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXSetAccessoryInfo 抛了 %@: %@", exception.name, exception.reason);
+        return NO;
+    }
 }
 
 NSString * _Nullable RLXConnectionProperties(id client, NSString *connectionUUID) {
-    SEL selector = NSSelectorFromString(@"propertiesForConnectionWithUUID:");
-    if (![client respondsToSelector:selector]) { return nil; }
-    id value = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
-    return value == nil ? nil : [value description];
+    @try {
+        SEL selector = NSSelectorFromString(@"propertiesForConnectionWithUUID:");
+        if (![client respondsToSelector:selector]) { return nil; }
+        id value = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
+        return value == nil ? nil : [value description];
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXConnectionProperties 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
 NSString * _Nullable RLXAccessoryInfo(id client, NSString *connectionUUID) {
-    SEL selector = NSSelectorFromString(@"accessoryInfoForConnectionWithUUID:");
-    if (![client respondsToSelector:selector]) { return nil; }
-    id value = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
-    return value == nil ? nil : [value description];
+    @try {
+        SEL selector = NSSelectorFromString(@"accessoryInfoForConnectionWithUUID:");
+        if (![client respondsToSelector:selector]) { return nil; }
+        id value = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
+        return value == nil ? nil : [value description];
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXAccessoryInfo 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
 BOOL RLXPublishConnection(id client, NSString *connectionUUID) {
-    SEL selector = NSSelectorFromString(@"publishConnectionWithUUID:");
-    if (![client respondsToSelector:selector]) { return NO; }
-    return ((BOOL (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
+    @try {
+        SEL selector = NSSelectorFromString(@"publishConnectionWithUUID:");
+        if (![client respondsToSelector:selector]) { return NO; }
+        return ((BOOL (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXPublishConnection 抛了 %@: %@", exception.name, exception.reason);
+        return NO;
+    }
 }
 
 NSString * _Nullable RLXIdentifierForConnection(id client, NSString *connectionUUID) {
-    SEL selector = NSSelectorFromString(@"identifierForConnectionWithUUID:");
-    if (![client respondsToSelector:selector]) { return nil; }
-    // 实测 encoding：@24@0:8@16 —— 一个入参、返回对象。
-    id identifier = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
-    return [identifier isKindOfClass:[NSString class]] ? (NSString *)identifier : nil;
+    @try {
+        SEL selector = NSSelectorFromString(@"identifierForConnectionWithUUID:");
+        if (![client respondsToSelector:selector]) { return nil; }
+        // 实测 encoding：@24@0:8@16 —— 一个入参、返回对象。
+        id identifier = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
+        return [identifier isKindOfClass:[NSString class]] ? (NSString *)identifier : nil;
+    } @catch (NSException *exception) {
+        NSLog(@"[RelayShim] RLXIdentifierForConnection 抛了 %@: %@", exception.name, exception.reason);
+        return nil;
+    }
 }
 
 

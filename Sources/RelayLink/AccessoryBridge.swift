@@ -329,6 +329,9 @@ public final class VirtualAccessory {
                     // 先试 publish=true：建的时候就发布，让 daemon 那边一开始就知道这个端点。
                     for publish in [false, true] {
                         let trial = UUID().uuidString
+                        // 必须在建之前取快照：拿别的键（connectionIdentifier）的快照来比，
+                        // 只要历史上留过任何端点，第一个候选就会被判成功。
+                        let beforeCreate = RLXEndpointUUIDs(client, handle) as? [String] ?? []
                         onTrace?("try handle=\(handle.prefix(8)) t=\(transport) p=\(proto) pub=\(publish ? 1 : 0)")
                         let created = RLXCreateEndpointPublishing(client,
                                                                   transport,
@@ -345,7 +348,9 @@ public final class VirtualAccessory {
                         // 于是第一次失败就被当成成功，整个扫描从没真正跑过。
                         // 判据改成"要么返回对象，要么枚举里真出现了端点"。
                         let endpointKey = now.first ?? trial
-                        if created != nil || !now.isEmpty {
+                        let added = now.filter { !beforeCreate.contains($0) }
+                        onTrace?("  -> 新增端点 \(added.count) 个")
+                        if created != nil || !added.isEmpty {
                             resolvedTransport = transport
                             resolvedProtocol = proto
                             resolvedConnectionHandle = handle
