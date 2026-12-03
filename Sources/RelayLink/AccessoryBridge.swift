@@ -351,10 +351,17 @@ public final class VirtualAccessory {
                                 "HardwareVersion": "1.0",
                                 "PPID": ["RelayLink Lab", "RL-1", "RelayLink"],
                             ]
-                            let registered = RLXSetAccessoryInfo(client, accessoryInfo, trial)
-                            onTrace?("setAccessoryInfo -> \(registered)")
-                            let after = RLXAccessoryInfoForEndpoint(client, trial) ?? "nil"
-                            onTrace?("endpoint accessory=\(after.prefix(300))")
+                            // setAccessoryInfo 直接拒收（false）说明 dict 形状不对或时机不对，
+                            // 那就把同族的写入口一个个试过去，每个都留痕。
+                            onTrace?("setAccessoryInfo(dict) -> \(RLXSetAccessoryInfo(client, accessoryInfo, trial))")
+                            onTrace?("setAccessoryInfo(empty) -> \(RLXSetAccessoryInfo(client, NSDictionary(), trial))")
+                            onTrace?("setProperties(dict) -> \(RLXSetEndpointProperties(client, accessoryInfo, trial))")
+                            for key in ["Name", "Model", "Manufacturer", "SerialNumber"] {
+                                let value = (accessoryInfo[key] as? String) ?? ""
+                                onTrace?("setProperty(\(key)) -> \(RLXSetEndpointProperty(client, key, value, trial))")
+                            }
+                            onTrace?("endpoint accessory=\((RLXAccessoryInfoForEndpoint(client, trial) ?? "nil").prefix(200))")
+                            onTrace?("endpoint props=\((RLXEndpointProperties(client, trial) ?? "nil").prefix(300))")
                             return trial
                         }
                     }

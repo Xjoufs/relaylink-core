@@ -210,6 +210,25 @@ BOOL RLXSendOutgoingData(id client, NSData *data, NSString *endpointUUID, NSStri
     return YES;
 }
 
+BOOL RLXSetEndpointProperty(id client, NSString *key, id value, NSString *endpointUUID) {
+    SEL selector = NSSelectorFromString(@"setProperty:value:forEndpointWithUUID:");
+    if (![client respondsToSelector:selector]) { return NO; }
+    return ((BOOL (*)(id, SEL, id, id, id))(void (*)(void))objc_msgSend)(client, selector, key, value, endpointUUID);
+}
+
+BOOL RLXSetEndpointProperties(id client, id properties, NSString *endpointUUID) {
+    SEL selector = NSSelectorFromString(@"setProperties:forEndpointWithUUID:");
+    if (![client respondsToSelector:selector]) { return NO; }
+    return ((BOOL (*)(id, SEL, id, id))(void (*)(void))objc_msgSend)(client, selector, properties, endpointUUID);
+}
+
+NSString * _Nullable RLXEndpointProperties(id client, NSString *endpointUUID) {
+    SEL selector = NSSelectorFromString(@"propertiesForEndpointWithUUID:");
+    if (![client respondsToSelector:selector]) { return nil; }
+    id value = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, endpointUUID);
+    return value == nil ? nil : [value description];
+}
+
 NSString * _Nullable RLXAccessoryInfoForEndpoint(id client, NSString *endpointUUID) {
     SEL selector = NSSelectorFromString(@"accessoryInfoForEndpointWithUUID:");
     if (![client respondsToSelector:selector]) { return nil; }

@@ -72,6 +72,11 @@ FOUNDATION_EXPORT NSString * _Nullable RLXAccessoryInfo(id client, NSString *con
 /// 不登记时 accessoryInfo 全是 <null>，宿主根本不会跟这个配件说话。
 FOUNDATION_EXPORT BOOL RLXSetAccessoryInfo(id client, id info, NSString *endpointUUID);
 
+/// 端点属性写入口（多种形态，逐个试）。
+FOUNDATION_EXPORT BOOL RLXSetEndpointProperty(id client, NSString *key, id value, NSString *endpointUUID);
+FOUNDATION_EXPORT BOOL RLXSetEndpointProperties(id client, id properties, NSString *endpointUUID);
+FOUNDATION_EXPORT NSString * _Nullable RLXEndpointProperties(id client, NSString *endpointUUID);
+
 /// 端点维度的配件信息（读回校验用）。
 FOUNDATION_EXPORT NSString * _Nullable RLXAccessoryInfoForEndpoint(id client, NSString *endpointUUID);
 
