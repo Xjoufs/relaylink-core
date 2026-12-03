@@ -363,6 +363,11 @@ public final class VirtualAccessory {
                             }
                             onTrace?("endpoint accessory=\((RLXAccessoryInfoForEndpoint(client, trial) ?? "nil").prefix(200))")
                             onTrace?("endpoint props=\((RLXEndpointProperties(client, trial) ?? "nil").prefix(300))")
+                            onTrace?("handlers before=\((RLXEndpointDataOutHandlers(client) ?? "nil").prefix(160))")
+                            if let handler {
+                                RLXSetEndpointDataOutHandlers(client, [trial: handler])
+                                onTrace?("handlers after=\((RLXEndpointDataOutHandlers(client) ?? "nil").prefix(160))")
+                            }
                             return trial
                         }
                     }

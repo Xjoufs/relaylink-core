@@ -72,6 +72,10 @@ FOUNDATION_EXPORT NSString * _Nullable RLXAccessoryInfo(id client, NSString *con
 /// 不登记时 accessoryInfo 全是 <null>，宿主根本不会跟这个配件说话。
 FOUNDATION_EXPORT BOOL RLXSetAccessoryInfo(id client, id info, NSString *endpointUUID);
 
+/// 端点数据回调的安装与读取（建端点时传的 handler 未必被采纳）。
+FOUNDATION_EXPORT void RLXSetEndpointDataOutHandlers(id client, id handlers);
+FOUNDATION_EXPORT NSString * _Nullable RLXEndpointDataOutHandlers(id client);
+
 /// 端点属性写入口（多种形态，逐个试）。
 FOUNDATION_EXPORT BOOL RLXSetEndpointProperty(id client, NSString *key, id value, NSString *endpointUUID);
 FOUNDATION_EXPORT BOOL RLXSetEndpointProperties(id client, id properties, NSString *endpointUUID);
