@@ -289,7 +289,9 @@ public final class VirtualAccessory {
         let identifier = UUID().uuidString
         let callback = onOutbound
         // shim 的形参是 `void (^)(NSData *)`，Swift 侧桥接成 `(Data) -> Void`。
-        let handler: ((Data) -> Void)? = callback
+        let handler: ((String, String, Data) -> Void)? = callback.map { callback in
+            { _, _, data in callback(data) }
+        }
         if let handler { outboundHandler = handler }
         // iOS 27 起建端点变成六参形态（多 andDataOutHandler: 与 publishConnection:）。
         // 先试它；不存在再退回旧的三/四参形态。
@@ -315,7 +317,7 @@ public final class VirtualAccessory {
             for handle in handles {
                 for (transport, proto) in candidates {
                     // 先试 publish=true：建的时候就发布，让 daemon 那边一开始就知道这个端点。
-                    for publish in [true, false] {
+                    for publish in [false, true] {
                         let trial = UUID().uuidString
                         onTrace?("try handle=\(handle.prefix(8)) t=\(transport) p=\(proto) pub=\(publish ? 1 : 0)")
                         let created = RLXCreateEndpointPublishing(client,
@@ -422,15 +424,12 @@ public final class VirtualAccessory {
         guard let endpointIdentifier else { throw BridgeError.invocationFailed("endpoint missing") }
         let payload = Data(bytes)
         // 配件→宿主方向：iOS 27 用 sendOutgoingData:...withReply:；老系统用 processIncomingData:。
-        onTrace?("deliver \(bytes.count)B")
-        if RLXInstanceRespondsTo(client, Self.sendOutgoingSelector) {
-            guard RLXSendOutgoingData(client, payload, endpointIdentifier, effectiveConnectionHandle) else {
-                throw BridgeError.invocationFailed("sendOutgoingData")
-            }
-            return
-        }
-        guard RLXProcessIncomingData(client, payload, endpointIdentifier) else {
-            throw BridgeError.invocationFailed("processIncomingData")
+        // 方向很关键：配件→宿主走 processIncomingData（Reloc 实测路径），
+        // sendOutgoingData 是宿主→配件，拿它发探测帧不会有回声。
+        let accepted = RLXProcessIncomingData(client, payload, endpointIdentifier)
+        onTrace?("deliver \(bytes.count)B accepted=\(accepted)")
+        if !accepted {
+            throw BridgeError.invocationFailed("processIncomingData 拒收了 \(bytes.count) 字节")
         }
     }
 

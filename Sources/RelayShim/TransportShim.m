@@ -170,7 +170,7 @@ id _Nullable RLXCreateEndpointPublishing(id client,
                                          unsigned int transportType,
                                          unsigned int protocolIdentifier,
                                          NSString *identifier,
-                                         void (^ _Nullable dataOutHandler)(NSData *),
+                                         void (^ _Nullable dataOutHandler)(NSString *, NSString *, NSData *),
                                          NSString *connectionUUID,
                                          BOOL publishConnection) {
     SEL selector = NSSelectorFromString(
