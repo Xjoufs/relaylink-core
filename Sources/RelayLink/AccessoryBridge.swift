@@ -335,6 +335,11 @@ public final class VirtualAccessory {
                             endpointIdentifier = trial
                             // 系统侧要看到这个配件，连接得先发布；发布失败只记录，不阻断。
                             onTrace?("publish conn=\(handle.prefix(8)) -> \(RLXPublishConnection(client, handle))")
+                            let props = RLXConnectionProperties(client, handle) ?? "nil"
+                            let info = RLXAccessoryInfo(client, handle) ?? "nil"
+                            onTrace?("props=\(props.prefix(300))")
+                            onTrace?("accessory=\(info.prefix(300))")
+                            RLXLaunchServer(client)
                             return trial
                         }
                     }

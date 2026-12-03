@@ -64,6 +64,10 @@ FOUNDATION_EXPORT NSArray<NSString *> * _Nullable RLXEndpointUUIDs(id client, NS
 /// 配件→宿主方向的发送入口（iOS 27 实测 selector，返回 void，末参是 reply block）。
 FOUNDATION_EXPORT BOOL RLXSendOutgoingData(id client, NSData *data, NSString *endpointUUID, NSString *connectionUUID);
 
+/// 连接属性 / 配件信息的只读描述（诊断用，拿不到就回 nil）。
+FOUNDATION_EXPORT NSString * _Nullable RLXConnectionProperties(id client, NSString *connectionUUID);
+FOUNDATION_EXPORT NSString * _Nullable RLXAccessoryInfo(id client, NSString *connectionUUID);
+
 /// 把连接标记为已发布（系统侧才会看到这个配件）。
 FOUNDATION_EXPORT BOOL RLXPublishConnection(id client, NSString *connectionUUID);
 
