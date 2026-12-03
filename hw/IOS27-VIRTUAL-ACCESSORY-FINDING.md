@@ -1,87 +1,71 @@
-# iOS 27.2.1 上"虚拟配件"通道的实测结论
+# iOS 上的虚拟配件通道：实测结论（截至 2026-12-03 21:00）
 
-日期：2026-12-03
-设备：iPhone17,2（iPhone 16 Pro Max）／iPhone OS 27.2.1 (24B156)
-App：`com.xjoufs.azazel`，Ad Hoc 签名，Team `P3VKDRWCK6`，profile `Azazel AdHoc`
-框架：`/System/Library/PrivateFrameworks/CoreAccessories.framework`，类 `ACCTransportClient`
+本文只记录**实测得到的事实**与**已被证伪的假设**。每条结论后面标了证据来源（trace 行 / syslog 行 / 方法表），后续任何人接手都可以复现。
 
-## 一句话结论
+---
 
->`ACCTransportClient` 的"虚拟配件"端点在本进程内**能建、能发布、回调也能装上**，
->但 **daemon（accessoryd）侧不接受任何登记写入**，宿主因此从不与该端点通信。
->表现：探测帧发得出去，回声一条也收不到。
+## 1. 已经打通的部分（可复现，不再需要猜）
 
-## 证据表（同一次运行，2026-12-03 16:39:40 那轮）
-
-| 步骤 | 调用 | 结果 |
+| 环节 | 结果 | 证据 |
 |---|---|---|
-| 建连接 | `createConnectionWithType:0 andIdentifier:` | 返回 `__NSCFString`，内容是**框架自己分配的 UUID**（请求的 identifier 被丢弃） |
-| 查连接 | `serverConnection` | 非 nil（`server=up`） |
-| 建端点 | `createEndpointWithTransportType:5 andProtocol:4 … publishConnection:1` | 成功，`endpointUUIDs` 里出现该 UUID |
-| 发布连接 | `publishConnectionWithUUID:` | **true** |
-| 装回调 | 建端点时传 `andDataOutHandler:` | **成功**：`endpointDataOutHandlers` 里出现 `<connectionUUID>_<endpointUUID> = __NSMallocBlock__` |
-| 登记配件信息 | `setAccessoryInfo:forEndpointWithUUID:` | **false**（换成空 NSDictionary 也是 false） |
-| 读配件信息 | `accessoryInfoForEndpointWithUUID:` | **nil** |
-| 读端点属性 | `propertiesForEndpointWithUUID:` | **nil** |
-| 写端点属性 | `setProperty:value:forEndpointWithUUID:`（Name/Model/Manufacturer/SerialNumber 逐个） | **全部 false** |
-| 写端点属性集 | `setProperties:forEndpointWithUUID:` | **false** |
-| 读连接配件信息 | `accessoryInfoForConnectionWithUUID:` | 结构存在，但 Name / Model / Manufacturer / HardwareVersion / FirmwareVersionActive / PPID **全是 `<null>`** |
-| 发数据（配件→宿主） | `sendOutgoingData:forEndpointWithUUID:connectionUUID:withReply:` | 调用无异常，trace 有 `deliver 6B` ×3（探测帧 `FF 55 02 00 ED 10` 同族） |
-| 收数据（宿主→配件） | `dataOutHandler` 回调 | **一次都没有**（trace 无 `inbound` 行） |
+| 建连接 | 成功，返回值是**框架自己分配的 UUID**，不是我们传入的 identifier | `freshConn=D3B976C7 ident=8F25CE64 sameAsOld=false` |
+| 建端点 | 成功，`createEndpoint` 返回对象 | `-> created=obj endpoints=1` |
+| 端点主键 | **复合键 `<连接UUID>_<端点UUID>`** | `endpointKey=D3B976C7-…_FB878F2B-…` |
+| 反查 | 复合键能反查到连接 UUID 与端点 identifier | `map endpoint->conn=D3B976C7 ident=52A02251` |
+| 写配件信息 | 端点级 `setAccessoryInfo` / `setProperties` / `setProperty` 全部返回 true | `setAccessoryInfo(dict) -> true` 起 4 行 |
+| 回调注册 | 装上了，是堆 block | `handlers={ "…_…" = "<__NSMallocBlock__…>" }` |
+| 配件→宿主 | `processIncomingData:forEndpointWithUUID:` 传复合键被接受 | `deliver 6B accepted=true` |
+| 宿主→配件 | dataOutHandler 真的会被调用 | `inbound 6B: FF 55 02 00 EE 11` |
+| 链路同步 | 收到宿主 `EE 11`，立刻回 `EE 10` | `回链路同步 EE 10` |
+| 服务端登记 | `accessoryd` 建了 `ACCEndpoint2_t`、`transportType [Generic]`、`protocol [iAP2]` | syslog `Created endpoint <ACCEndpoint2_t: …>` / `Found iAP endpoint, mapping accessory info to first iAP endpoint` |
 
-失败判定标准写在 `out/trace.txt`：探测 3 次（1.2 s 间隔）后 `gaveUp`，符合 `LinkProfile.capturePending`。
+## 2. 三个曾经卡住很久、现在已定性的坑
 
-## 排除过的假设（每一条都真机验过）
+1. **连接会变陈旧**。用挂载时创建的那条连接去建端点，`createEndpoint` 恒返回 nil；改成"现场新建一条连接、立刻在上面建端点"，每次都成功。`ci.ps1` 不 push 也误导过一阵（改动没进产物）。
+2. **主键是复合键**。裸端点 UUID、我们自编的 identifier 都不行；必须是 `<连接UUID>_<端点UUID>`，而它只能从 `endpointUUIDsForConnectionWithUUID:` 或 `createEndpoint` 的返回值里拿。
+3. **返回值语义不可当判据**。同一条调用，客户端读到的 `result: 0`，服务端同时记 `didn't find endpointUUID`——这个 0 不携带成败信息。此前"写入口恒 false"的结论全部作废，真正的判据只有"端点是否存在"。
 
-1. **句柄用错** —— `createConnection` 回显的是框架 UUID，不是入参 identifier。改用回显值后建端点才第一次成功。
-2. **transportType / protocol 取值变了** —— 扫了 `0…8 × 0…8 × publish 0/1` 全组合，成功点稳定落在 `t=5 p=4`（与 iAP2 / Generic 一致），其余组合 `created=nil`。取值没变。
-3. **publish 时机** —— 先试 `publishConnection:1`（建的同时发布），再试建完再 `publishConnectionWithUUID:`，两者都 `true`，对结果无影响。
-4. **回调没装上** —— 见证据表：handler 确实进了 `endpointDataOutHandlers`，key 格式 `<connectionUUID>_<endpointUUID>`。
-5. **返回值 ABI 不符** —— `processIncomingData:forEndpointWithUUID:` 实测 `B32@0:8@16@24`（BOOL），我方契约曾按 `v@:@@` 校验而报错；已改为只比参数不比返回。
-6. **`endpointUUIDsForConnectionWithUUID:` 返回类型** —— 实测是 **NSSet**，按 NSArray 桥接会 `-[__NSSingleObjectSetI objectAtIndex:]: unrecognized selector` 直接 SIGABRT。已归一化。
-7. **属性字典格式** —— 4 键 / 7 键 / 空字典都返回 false，说明不是键名问题。
+## 3. 当前卡点
 
-## 一个必须记住的坑（自伤）
+链路同步（`EE 11` → `EE 10`）已经完成，但**宿主不再发下一帧**：按标准流程下一帧应当是 `0x1D00 StartIdentification`，我们收到后回 `0x1D01`。现在它没有出现。
 
-把 **Swift 闭包装进 `NSDictionary`** 再传给 `setEndpointDataOutHandlers:`，进程会被 AMFI 打死：
+同时读回 `endpoint accessory=` 时：
 
 ```
-EXC_BAD_ACCESS (SIGKILL)
-termination: namespace CODESIGNING, indicator "Invalid Page"
-faultingThread: 3   ← 后台跑 attach 的那条
+AccessoryDeviceUID   = "<null>"
+AccessoryPlatformID  = "<null>"
+DeviceCompatibility  = "<null>"
 ```
 
-`dataOutHandler` 只能通过建端点时的 `andDataOutHandler:` 形参传（形参类型必须是 `void (^)(NSData *)`），
-运行期再塞字典这条路走不通。`TransportShim` 里对应的封装已删除。
+而我们写过 `setProperty(Name/Model/Manufacturer/SerialNumber)`，这些值出现在 `endpoint props=` 里——说明**配件信息写错了层**：方法表里有 `accessoryInfoForConnectionWithUUID:`、`addToDictionaryProperty:values:forConnectionWithUUID:`，正本在**连接级**，端点级只是另一个容器。
 
-## 判断
+## 4. 已证伪的假设（不要重复踩）
 
-iOS 26/27 起这条私有通道很可能加了对客户端进程的 entitlement 要求
-（`com.apple.private.coreaccessories` 一类，仅系统进程持有）。普通 App：
+- 「15 km 距离限制导致挂载失败」——不是。15 km 是挂载成功之后宿主发现坐标离真实位置太远、下发 `0xFFFC` 退订的行为。
+- 「服务端不认这个虚拟连接」——错。`accessoryd` 完整建了连接与 iAP2 端点。
+- 「回调没装上」——装上过；真正的问题是端点根本不存在时键查不到。
+- 「把 Swift 闭包装进字典传过去」——会让进程被代码签名校验打死（`EXC_BAD_ACCESS` / `SIGKILL` / `termination namespace CODESIGNING, indicator "Invalid Page"`），不要再用。
 
-- 能拿到 `ACCTransportClient` 单例；
-- 能建连接、建端点、发布、装回调（**全是本地对象图**）；
-- 任何需要 daemon 记账的写入一律 `false` / `nil`。
+## 5. 下一步（按证据排序）
 
-也就是说这不是"参数还没试对"，而是**门在 daemon 那边**。
+1. 连接级写入配件信息（`setAccessoryInfo:forConnectionWithUUID:`），补 `AccessoryDeviceUID` / `AccessoryPlatformID` / `DeviceCompatibility`，再看宿主是否发 `0x1D00`。
+2. 若仍不发：抓 `accessoryd` 在挂载后 20 秒的完整日志，确认它是否在等某个属性/事件，而不是在等我们发帧。
+3. 收到 `0x1D00` 后依次接 `0x1D01`（识别信息）、`0xAA00`→`0xAA01`（证书）、`0xAA02`→`0xAA03`（签名），签名请求转发给板子上的安全芯片完成，私钥不进 App。
 
-## 下一步（二选一，都不在这条死路上继续烧）
-
-1. **对照实验**：同一份 IPA、同一份诊断，装到一台 **iOS 18** 的机器上跑。
-   - 若 `setAccessoryInfo` 变 `true`、出现 `inbound` → 结论是"iOS 27 收紧"，虚拟配件只能在旧系统上做。
-   - 若同样 `false` → 结论是"我们的实现还缺前置步骤（例如必须先通过 secure tunnel / 认证）"，再回头查。
-   这一步只要 5 分钟，信息量最大。
-2. **转形态 A**：用 PCB1 那套真实配件（芯片签名已打通，见 `hw/MFI-CHIP-2.md`），App 侧只做
-   `ExternalAccessory` 客户端。这条路不依赖任何私有 API，能上架。
-
-## 复现命令
+## 6. 复现命令
 
 ```
-gh workflow run apple.yml --ref main                      # 构建（约 4 分钟）
-gh run download <run> -n RelayLink-adhoc-ipa -D out/dl-ipa
-pymobiledevice3 apps install out/dl-ipa/RelayLink.ipa
-pymobiledevice3 apps pull com.xjoufs.azazel /Documents/trace.txt out/trace.txt
-```
+# 构建（macOS 作业 + 签名 IPA）
+gh workflow run apple.yml --ref main --repo Xjoufs/relaylink-cleanroom
+gh run download <run-id> -n RelayLink-adhoc-ipa -D out\dl-ipa
 
-诊断文件有两份：`trace.txt`（时序，含 `deliver` / `inbound` / 各 setter 返回值）、
-`diagnostic.txt`（最近 400 行人类可读日志，含类方法表）。
+# 安装与拉起（锁屏时拉不起来，属系统行为）
+pymobiledevice3 apps install out\dl-ipa\RelayLink.ipa
+pymobiledevice3 developer dvt launch com.xjoufs.azazel
+
+# 取诊断（trace 里关键行：endpointKey / map endpoint->conn / deliver / inbound）
+pymobiledevice3 apps pull com.xjoufs.azazel /Documents/trace.txt out\trace.txt
+
+# 服务端日志
+pymobiledevice3 syslog live -pn accessoryd > out\syslog.txt
+```
