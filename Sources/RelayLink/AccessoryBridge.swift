@@ -341,8 +341,11 @@ public final class VirtualAccessory {
                         onTrace?("  -> created=\(created == nil ? "nil" : "obj") endpoints=\(now.count)")
                         // daemon 的端点键是"<connectionUUID>_<endpointUUID>"，不是裸 UUID；
                         // 之前拿自己编的 trial 去调 setAccessoryInfo，daemon 直接回 didn't find endpointUUID。
+                        // 关键修正：`created != nil || !endpointKey.isEmpty` 恒成立（trial 永远非空），
+                        // 于是第一次失败就被当成成功，整个扫描从没真正跑过。
+                        // 判据改成"要么返回对象，要么枚举里真出现了端点"。
                         let endpointKey = now.first ?? trial
-                        if created != nil || !endpointKey.isEmpty {
+                        if created != nil || !now.isEmpty {
                             resolvedTransport = transport
                             resolvedProtocol = proto
                             resolvedConnectionHandle = handle
@@ -418,6 +421,11 @@ public final class VirtualAccessory {
                         }
                     }
                 }
+            }
+            onTrace?("scan done before=\(before.count) handles=\(handles.count) candidates=\(candidates.count)")
+            for handle in handles.prefix(2) {
+                let mapped = RLXIdentifierForConnection(client, handle) ?? "nil"
+                onTrace?("  handle=\(handle.prefix(8)) ident=\(mapped.prefix(8)) endpoints=\((RLXEndpointUUIDs(client, handle) as? [String] ?? []).count)")
             }
             throw BridgeError.invocationFailed(
                 "createEndpoint 全组合都失败；conn=\(connectionIdentifier) handles=\(handles) before=\(before) "
