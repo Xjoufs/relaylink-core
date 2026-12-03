@@ -93,6 +93,8 @@ final class InjectionModel: ObservableObject {
     private var pump: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
 
+    private var reportedProbeFailure = false
+
     private func note(_ text: String) {
         // 同时写系统日志：真机上 UI 之外唯一的取证通道（pymobiledevice3 syslog live）。
         NSLog("[RelayLink] %@", text)
@@ -135,6 +137,8 @@ final class InjectionModel: ObservableObject {
             self.channel = channel
             running = true
             note("配件已挂载：\(accessory.connectionIdentifier)")
+            // 类已经 dlopen 进来了，这时再摊方法表才有内容。
+            note(VirtualAccessory.census(classNames: ["ACCTransportClient"], methodLimit: 400))
 
             let effects = session.handle(.linkOpened)
             var outbound: [UInt8] = []
@@ -158,7 +162,8 @@ final class InjectionModel: ObservableObject {
                     // 探测握手由这里驱动：没有它，FF 55 02 00 EE 10 永远不会发出去。
                     if let channel = self.channel {
                         let phase = await channel.advanceDetection()
-                        if phase == .gaveUp {
+                        if phase == .gaveUp, !self.reportedProbeFailure {
+                            self.reportedProbeFailure = true
                             self.note("探测握手失败：3 次都没有回声")
                         }
                     }
