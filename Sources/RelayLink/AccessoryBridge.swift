@@ -360,6 +360,15 @@ public final class VirtualAccessory {
                             let effectiveKey = "\(handle)_\(endpointPart)"
                             endpointIdentifier = effectiveKey
                             onTrace?("endpointKey=\(effectiveKey)")
+                            // 诊断：把 ACCTransportClient 与 serverConnection 两个对象的方法表摊出来，
+                            // 看 daemon 到底把 processIncomingData 挂在谁身上（ownership 检查失败的线索）。
+                            onTrace?(RLXClassMethodCensus(NSStringFromClass(type(of: client) as AnyClass), 200))
+                            if let serverObject = RLXServerConnection(client) as? NSObject {
+                                onTrace?("serverObj=\(type(of: serverObject))")
+                                onTrace?(RLXClassMethodCensus(NSStringFromClass(type(of: serverObject) as AnyClass), 200))
+                            } else {
+                                onTrace?("serverObj=nil")
+                            }
                             let props = RLXConnectionProperties(client, handle) ?? "nil"
                             let connectionInfo = RLXAccessoryInfo(client, handle) ?? "nil"
                             onTrace?("props=\(props.prefix(300))")
