@@ -29,6 +29,7 @@ typedef struct objc_object *id;
 @class NSObject;
 
 @interface NSObject
+- (NSString *)description;
 + (BOOL)respondsToSelector:(SEL)selector;
 - (BOOL)respondsToSelector:(SEL)selector;
 + (Class)class;
