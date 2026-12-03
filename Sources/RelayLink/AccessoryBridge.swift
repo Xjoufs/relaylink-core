@@ -304,6 +304,16 @@ public final class VirtualAccessory {
             if let assigned = RLXIdentifierForConnection(client, connectionIdentifier), !assigned.isEmpty {
                 handles.append(assigned)
             }
+            // 新想法之一：用"刚建好、还没被任何调用碰过"的连接先试一次。
+            // 若只有它成功，说明旧连接的失败是状态残留（服务端已回收），不是入参不合法。
+            let freshIdent = UUID().uuidString
+            if let fresh = RLXCreateConnection(client, 0, freshIdent) as? NSString {
+                let freshHandle = fresh as String
+                onTrace?("freshConn=\(freshHandle.prefix(8)) ident=\(freshIdent.prefix(8)) sameAsOld=\(freshHandle == connectionIdentifier)")
+                handles.insert(freshHandle, at: 0)
+            } else {
+                onTrace?("freshConn=nil")
+            }
             handles.append(connectionIdentifier)
             // iOS 27 的 transportType / protocol 取值可能变了，所以按小范围扫一遍：
             // 先用契约里的值，再从 0..8 全组合补试；每次用新的 UUID，避免撞上"重复标识符"。
@@ -355,6 +365,12 @@ public final class VirtualAccessory {
                             let effectiveKey: String = createdString ?? live.first ?? trial
                             endpointIdentifier = effectiveKey
                             onTrace?("endpointKey=\(effectiveKey)")
+                            // 新证据所需的映射查询：端点究竟挂在哪个连接、identifier 是什么。
+                            // 若 connectionUUID 回空，说明这个键根本没被服务端登记。
+                            let mappedConn = RLXConnectionUUIDForEndpoint(client, effectiveKey) ?? "nil"
+                            let mappedIdent = RLXIdentifierForEndpoint(client, effectiveKey) ?? "nil"
+                            onTrace?("map endpoint->conn=\(mappedConn.prefix(8)) ident=\(mappedIdent)")
+                            onTrace?("map conn->ident=\(RLXIdentifierForConnection(client, handle) ?? "nil")")
                             // 诊断：把 ACCTransportClient 与 serverConnection 两个对象的方法表摊出来，
                             // 看 daemon 到底把 processIncomingData 挂在谁身上（ownership 检查失败的线索）。
                             onTrace?(RLXClassMethodCensus(NSStringFromClass(type(of: client) as AnyClass), 200))
@@ -393,6 +409,11 @@ public final class VirtualAccessory {
                             // 只读不写：把 Swift 闭包装进 NSDictionary 传给 ObjC 会把进程打死
                             // （2026-12-03 15:26 那次 CODESIGNING/Invalid Page 就是它）。
                             onTrace?("handlers=\((RLXEndpointDataOutHandlers(client) ?? "nil").prefix(160))")
+                            // 反向探针：从配件侧主动发一帧，观察 dataOutHandler 是否被唤起。
+                            // 唤起 => 派发路径通，卡在"上游没有数据"；不唤起 => 派发路径没接上。
+                            let reverseProbe = Data([0xFF, 0x55, 0x02, 0x00, 0xEE, 0x11])
+                            let reverseOK = RLXSendOutgoingData(client, reverseProbe, effectiveKey, handle)
+                            onTrace?("reverseProbe 6B sendOutgoing=\(reverseOK ? 1 : 0)")
                             return effectiveKey
                         }
                     }

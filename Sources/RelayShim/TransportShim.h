@@ -60,6 +60,8 @@ FOUNDATION_EXPORT id RLXCreateEndpointNamedThree(id client, NSString *selectorNa
 /// handler 传 nil 表示"数据由调用方用 processIncomingData: 推进去"。
 /// 某条连接下已登记的端点 UUID 列表（端点没建起来时可能是 nil 或空数组）。
 FOUNDATION_EXPORT NSArray<NSString *> * _Nullable RLXEndpointUUIDs(id client, NSString *connectionUUID);
+FOUNDATION_EXPORT NSString * _Nullable RLXConnectionUUIDForEndpoint(id client, NSString *endpointUUID);
+FOUNDATION_EXPORT NSString * _Nullable RLXIdentifierForEndpoint(id client, NSString *endpointUUID);
 
 /// 配件→宿主方向的发送入口（iOS 27 实测 selector，返回 void，末参是 reply block）。
 FOUNDATION_EXPORT BOOL RLXSendOutgoingData(id client, NSData *data, NSString *endpointUUID, NSString *connectionUUID);

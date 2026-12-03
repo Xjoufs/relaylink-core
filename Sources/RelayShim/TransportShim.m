@@ -287,3 +287,26 @@ NSString * _Nullable RLXIdentifierForConnection(id client, NSString *connectionU
     id identifier = ((id (*)(id, SEL, id))(void (*)(void))objc_msgSend)(client, selector, connectionUUID);
     return [identifier isKindOfClass:[NSString class]] ? (NSString *)identifier : nil;
 }
+
+
+// 端点 -> 连接 UUID（对应 connectionUUIDForEndpointWithUUID:）
+NSString * _Nullable RLXConnectionUUIDForEndpoint(id client, NSString *endpointUUID)
+{
+    SEL sel = NSSelectorFromString(@"connectionUUIDForEndpointWithUUID:");
+    if (client == nil || endpointUUID == nil || ![client respondsToSelector:sel]) { return nil; }
+    id (^call)(id, SEL, id) = (id (^)(id, SEL, id))objc_msgSend;
+    id result = nil;
+    @try { result = call(client, sel, endpointUUID); } @catch (NSException *e) { return nil; }
+    return [result isKindOfClass:[NSString class]] ? (NSString *)result : nil;
+}
+
+// 端点 -> identifier（对应 identifierForEndpointWithUUID:）
+NSString * _Nullable RLXIdentifierForEndpoint(id client, NSString *endpointUUID)
+{
+    SEL sel = NSSelectorFromString(@"identifierForEndpointWithUUID:");
+    if (client == nil || endpointUUID == nil || ![client respondsToSelector:sel]) { return nil; }
+    id (^call)(id, SEL, id) = (id (^)(id, SEL, id))objc_msgSend;
+    id result = nil;
+    @try { result = call(client, sel, endpointUUID); } @catch (NSException *e) { return nil; }
+    return [result isKindOfClass:[NSString class]] ? (NSString *)result : nil;
+}
