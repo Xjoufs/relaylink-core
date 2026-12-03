@@ -344,7 +344,10 @@ public final class VirtualAccessory {
                             onTrace?("endpointUUIDs=\(live.prefix(3))")
                             // daemon 的键是 "<connectionUUID>_<endpointUUID>"（syslog 里的 ACCEndpoint2_t 就是它）。
                             // endpointUUIDs 给的是裸 UUID，必须自己拼上连接 UUID，否则 daemon 一律 didn't find。
-                            let rawEndpoint = (live.first ?? trial)
+                            // endpointUUIDs 建完立刻读往往是空的；createEndpoint 的返回值本身就是
+                            // daemon 分配的端点 UUID（NSString），优先用它。
+                            let createdString = (created as? NSString).map {  as String }
+                            let rawEndpoint = live.first ?? createdString ?? trial
                             let effectiveKey = rawEndpoint.contains("_") ? rawEndpoint : "\(handle)_\(rawEndpoint)"
                             endpointIdentifier = effectiveKey
                             onTrace?("endpointKey=\(effectiveKey)")
