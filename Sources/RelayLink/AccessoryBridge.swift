@@ -314,7 +314,8 @@ public final class VirtualAccessory {
             }
             for handle in handles {
                 for (transport, proto) in candidates {
-                    for publish in [false, true] {
+                    // 先试 publish=true：建的时候就发布，让 daemon 那边一开始就知道这个端点。
+                    for publish in [true, false] {
                         let trial = UUID().uuidString
                         onTrace?("try handle=\(handle.prefix(8)) t=\(transport) p=\(proto) pub=\(publish ? 1 : 0)")
                         let created = RLXCreateEndpointPublishing(client,
