@@ -11,16 +11,6 @@ import RelayLink
 
 @main
 @MainActor
-extension InjectionModel: CLLocationManagerDelegate {
-    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        // 只记日志，不消费坐标。
-    }
-
-    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        // 读到的真实坐标直接丢掉：这个 App 的目的是让系统持续有人取定位。
-    }
-}
-
 struct RelayLinkApp: App {
     @StateObject private var model = InjectionModel()
 
@@ -120,7 +110,7 @@ final class AccessoryHandle: @unchecked Sendable {
 }
 
 @MainActor
-final class InjectionModel: ObservableObject {
+final class InjectionModel: NSObject, ObservableObject {
     @Published private(set) var running = false
     /// 挂载进行中（扫参数可能要几百次框架调用，这期间也要能点停止）。
     @Published private(set) var attaching = false
@@ -687,5 +677,15 @@ final class InjectionModel: ObservableObject {
             note(text)
             return nil
         }
+    }
+}
+
+extension InjectionModel: CLLocationManagerDelegate {
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        // 只记日志，不消费坐标。
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        // 读到的真实坐标直接丢掉：这个 App 的目的是让系统持续有人取定位。
     }
 }
