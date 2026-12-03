@@ -191,7 +191,7 @@ public final class VirtualAccessory {
         guard !picked.isEmpty else {
             return "（没有可用类名：\(classNames.joined(separator: ","))）"
         }
-        return picked.map { RLXClassMethodCensus($0, methodLimit) }.joined(separator: "\n")
+        return picked.compactMap { RLXClassMethodCensus($0, methodLimit) }.joined(separator: "\n")
     }
 
     public let connectionIdentifier: String
@@ -377,9 +377,9 @@ public final class VirtualAccessory {
                             onTrace?("endpointKey=\(effectiveKey)")
                             // 新证据所需的映射查询：端点究竟挂在哪个连接、identifier 是什么。
                             // 若 connectionUUID 回空，说明这个键根本没被服务端登记。
-                            let mappedConn = RLXConnectionUUIDForEndpoint(client, effectiveKey) ?? "nil"
-                            let mappedIdent = RLXIdentifierForEndpoint(client, effectiveKey) ?? "nil"
-                            onTrace?("map endpoint->conn=\(mappedConn.prefix(8)) ident=\(mappedIdent)")
+                            let mappedConn = RLXConnectionUUIDForEndpoint(client, effectiveKey)
+                            let mappedIdent = RLXIdentifierForEndpoint(client, effectiveKey)
+                            onTrace?("map endpoint->conn=\(mappedConn.map { String($0.prefix(8)) } ?? "nil") ident=\(mappedIdent.map { String($0.prefix(8)) } ?? "nil")")
                             onTrace?("map conn->ident=\(RLXIdentifierForConnection(client, handle) ?? "nil")")
                             // 诊断：把 ACCTransportClient 与 serverConnection 两个对象的方法表摊出来，
                             // 看 daemon 到底把 processIncomingData 挂在谁身上（ownership 检查失败的线索）。
