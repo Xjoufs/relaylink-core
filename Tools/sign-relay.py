@@ -222,9 +222,11 @@ class Relay:
 
     async def handle_app(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
+        log(f"手机连入 {peer}")
         try:
             request = await asyncio.wait_for(read_request(reader), 10)
             if request is None:
+                log(f"{peer} 连上但没发请求就断开")
                 return
             if self.slots.locked():
                 self.pool.rejected += 1
