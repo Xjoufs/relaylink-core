@@ -89,6 +89,7 @@ typedef struct {
     : NSDictionary<KeyType, ObjectType>
 + (instancetype)dictionary;
 - (void)setObject:(ObjectType)object forKey:(KeyType)key;
+- (void)removeObjectForKey:(KeyType)key;
 - (void)removeAllObjects;
 @end
 
