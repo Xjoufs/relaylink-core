@@ -310,7 +310,7 @@ final class InjectionModel: ObservableObject {
         switch message.identifier {
         case SessionMessage.startIdentification.rawValue:
             // 宿主发起识别：我们交出识别信息（0x1D01）。
-            let body = Array("RelayLink".utf8)
+            let body = IAP2Payload.identification()
             send(SessionMessage.identificationInformation.rawValue, body: body)
             note("回识别信息 \(body.count)B")
 
@@ -398,7 +398,8 @@ final class InjectionModel: ObservableObject {
     private func emitLocationTick() {
         guard session.phase == .streaming else { return }
         let sentences = director.payload(at: Date(), jitter: &jitter)
-        send(SessionMessage.locationInformation.rawValue, body: Array(sentences.joined(separator: "\r\n").utf8))
+        // 定位信息也必须是参数编码，裸 NMEA 文本宿主认不出来。
+        send(SessionMessage.locationInformation.rawValue, body: IAP2Payload.location(sentences: sentences))
     }
 
     /// Effect → 需要单独发出去的会话消息体（不含消息号前缀）。
@@ -419,7 +420,7 @@ final class InjectionModel: ObservableObject {
         case .emitVoidSentences:
             let sentences = director.payload(at: Date(), jitter: &jitter)
             note("发出空语句 \(sentences.count) 条")
-            return Array(sentences.joined(separator: "\r\n").utf8)
+            return IAP2Payload.location(sentences: sentences)
         case .resetLink:
             note("重置链路")
             return nil
