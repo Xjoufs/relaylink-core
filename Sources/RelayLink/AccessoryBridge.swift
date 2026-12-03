@@ -350,8 +350,14 @@ public final class VirtualAccessory {
                                 if let text = created as? NSString { return text as String }
                                 return nil
                             }()
-                            let rawEndpoint = live.first ?? createdString ?? trial
-                            let effectiveKey = rawEndpoint.contains("_") ? rawEndpoint : "\(handle)_\(rawEndpoint)"
+                            let endpointPart: String = {
+                                if let text = createdString, text.contains("_") {
+                                    return String(text.split(separator: "_").last.map(String.init) ?? text)
+                                }
+                                if let text = createdString { return text }
+                                return live.first ?? trial
+                            }()
+                            let effectiveKey = "\(handle)_\(endpointPart)"
                             endpointIdentifier = effectiveKey
                             onTrace?("endpointKey=\(effectiveKey)")
                             let props = RLXConnectionProperties(client, handle) ?? "nil"
