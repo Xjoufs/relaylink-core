@@ -22,6 +22,22 @@ struct RelayLinkApp: App {
 
 /// `VirtualAccessory` 是 ObjC 桥接对象，不是 Sendable；通道的写入回调是 @Sendable，
 /// 所以在中间垫一层加锁的句柄，而不是把对象本身塞进闭包。
+/// 跨线程代际号：回调先比一次，避免旧连接的回调污染新会话。
+final class GenerationToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = 0
+    var value: Int {
+        get {
+            lock.lock(); defer { lock.unlock() }
+            return storage
+        }
+        set {
+            lock.lock(); defer { lock.unlock() }
+            storage = newValue
+        }
+    }
+}
+
 /// 跨线程的一比特信号：框架回调里置位，主 actor 的节拍里读。
 final class SyncFlag: @unchecked Sendable {
     private let lock = NSLock()
@@ -113,6 +129,13 @@ final class InjectionModel: ObservableObject {
     /// 探测（链路同步）阶段的进度。EE 10 是同步包，收到任一侧的同步包就可以开始协商。
     private var probeSentAt: Date?
     private var probeAttempts = 0
+    /// 握手轮次与下次重试时刻：失败不能每拍都重来，否则就是无限 SYN。
+    private var handshakeRounds = 0
+    private var retryHandshakeAt: Date?
+    /// 每次 start 一代；陈旧回调靠它识别自己已过期（跨线程，所以用加锁的小盒子）。
+    private var generation = 0
+    private let generationToken = GenerationToken()
+    private var locationTicks = 0
     /// 回调在框架线程上触发，节拍在主 actor 上跑，用一个加锁的布尔传信。
     private let synced = SyncFlag()
     private static let probeBytes: [UInt8] = [0xFF, 0x55, 0x02, 0x00, 0xEE, 0x10]
@@ -143,6 +166,8 @@ final class InjectionModel: ObservableObject {
     func start() async {
         guard !running, !attached else { return }
         attached = true
+        generation += 1
+        generationToken.value = generation
         do {
             // 先把这类的方法签名落到文件里再动手：万一下面的调用把进程打崩，
             // 诊断文件里仍然留着完整的 type encoding，不用再猜一次。
@@ -158,7 +183,10 @@ final class InjectionModel: ObservableObject {
             }
             self.link = link
             // 宿主→配件方向：回调里把字节喂回链路层，并立刻应答链路同步请求。
+            let myGeneration = generation
+            let token = generationToken
             accessory.onOutbound = { payload in
+                guard token.value == myGeneration else { return }
                 let bytes = [UInt8](payload)
                 let head = bytes.prefix(16).map { byte in String(format: "%02X", byte) }.joined(separator: " ")
                 AccessoryHandle.trace("inbound \(bytes.count)B: \(head)")
@@ -206,16 +234,43 @@ final class InjectionModel: ObservableObject {
         let now = Date()
         if !synced.value {
             let due = probeSentAt.map { now.timeIntervalSince($0) >= 1.2 } ?? true
-            if due, probeAttempts < 3, let handle {
+            // 探测是链路同步的唯一入口，失败没有替代路径，所以一直发到有回应为止。
+            if due, probeAttempts < 30, let handle {
                 probeAttempts += 1
                 probeSentAt = now
-                AccessoryHandle.trace("发同步探测 \(probeAttempts)/3")
+                if probeAttempts <= 3 || probeAttempts % 10 == 0 {
+                    AccessoryHandle.trace("发同步探测 \(probeAttempts)")
+                }
                 handle.deliver(Self.probeBytes)
             }
-        } else if link?.phase == .idle || link?.phase == .failed {
-            // 同步通了才谈链路参数：探测只说明对面在，SYN 才建立会话。
-            AccessoryHandle.trace("同步完成，发起链路协商")
-            link?.startHandshake(now: now)
+        } else if let link {
+            switch link.phase {
+            case .idle:
+                AccessoryHandle.trace("同步完成，发起链路协商")
+                link.startHandshake(now: now)
+            case .failed, .reset:
+                // 失败/RST 之后要退避重来，而且轮次有上限：否则每拍都发 SYN，永远停不下来。
+                let due = retryHandshakeAt.map { now >= $0 } ?? true
+                if due {
+                    if handshakeRounds >= 5 {
+                        if handshakeRounds == 5 {
+                            handshakeRounds += 1
+                            note("链路协商连续失败，已停止重试；请点停止再重来")
+                        }
+                    } else {
+                        handshakeRounds += 1
+                        retryHandshakeAt = now.addingTimeInterval(2.0)
+                        AccessoryHandle.trace("链路 \(link.phase.rawValue)，第 \(handshakeRounds) 轮重来")
+                        link.startHandshake(now: now)
+                    }
+                }
+            case .synSent, .established:
+                break
+            }
+            if link.phase == .established, session.phase == .dormant {
+                // 链路真正建立才算打开会话：这一步以前漏了，状态机永远停在 dormant。
+                applySession(event: .linkOpened)
+            }
         }
         link?.tick(now: now)
         emitLocationTick()
@@ -234,6 +289,11 @@ final class InjectionModel: ObservableObject {
         synced.clear()
         probeSentAt = nil
         probeAttempts = 0
+        handshakeRounds = 0
+        retryHandshakeAt = nil
+        locationTicks = 0
+        generation += 1
+        generationToken.value = generation
         phase = session.phase.rawValue
         note("已摘除")
     }
@@ -270,12 +330,14 @@ final class InjectionModel: ObservableObject {
                     self.note("回证书 \(chain.count)B")
                 } catch {
                     self.note("取证书失败：\(error)")
+                    self.send(SessionMessage.authenticationFailed.rawValue, body: [0x01])
                 }
             }
 
         case SessionMessage.challenge.rawValue:
             guard message.body.count == 32 else {
                 note("挑战长度不对：\(message.body.count)")
+                send(SessionMessage.authenticationFailed.rawValue, body: [0x03])
                 return
             }
             Task { [weak self] in
@@ -286,6 +348,7 @@ final class InjectionModel: ObservableObject {
                     self.note("回签名 \(signature.count)B")
                 } catch {
                     self.note("签名失败：\(error)")
+                    self.send(SessionMessage.authenticationFailed.rawValue, body: [0x02])
                 }
             }
 
@@ -316,8 +379,19 @@ final class InjectionModel: ObservableObject {
     }
 
     private func send(_ identifier: UInt16, body: [UInt8]) {
-        guard let link else { return }
-        note("发送 0x\(String(format: "%04X", identifier)) \(body.count)B")
+        guard let link else {
+            note("链路对象不在，0x\(String(format: "%04X", identifier)) 丢弃")
+            return
+        }
+        // 定位流每 300ms 一条，不能每条都写盘。
+        if identifier == SessionMessage.locationInformation.rawValue {
+            locationTicks += 1
+            if locationTicks % 20 == 1 {
+                note("定位流已发 \(locationTicks) 帧（\(body.count)B/帧）")
+            }
+        } else {
+            note("发送 0x\(String(format: "%04X", identifier)) \(body.count)B")
+        }
         link.send(IAP2Message(identifier: identifier, body: body))
     }
 

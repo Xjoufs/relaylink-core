@@ -10,7 +10,8 @@
 //   校验  两处都是"零和校验"：把整段字节求和后 &0xFF 必须为 0，所以校验字节 = (256 - 和) & 0xFF
 //   消息  40 40 | 总长(2) | 消息号(2) | 消息体
 //
-// 这里只实现会话内用得到的部分：SYN/SYN|ACK/ACK/RST、单会话、按序接收、超时重发。
+// 线程模型：这个类会被"框架回调线程"和"主线程节拍"同时使用，所有 public 入口都在
+// 同一把递归锁内，回调也在锁内同步触发（回调里再调 send/startHandshake 不会死锁）。
 
 import Foundation
 
@@ -26,6 +27,11 @@ public struct IAP2Flags: OptionSet, Sendable {
 
 /// 一条链路包
 public struct IAP2Packet: Equatable, Sendable {
+    /// 单个链路包的上限，来自链路参数协商里声明的最大包长。
+    public static let maximumLength = 4096
+    /// 头 9 字节 + 负载校验 1 字节。
+    public static let overhead = 10
+
     public var flags: UInt8
     public var sequence: UInt8
     public var acknowledgement: UInt8
@@ -47,10 +53,13 @@ public struct IAP2Packet: Equatable, Sendable {
         return UInt8((256 - sum) & 0xFF)
     }
 
+    public var encodedLength: Int { 9 + payload.count + (payload.isEmpty ? 0 : 1) }
+
     public func encode() -> [UInt8] {
         let hasPayload = !payload.isEmpty
-        let total = 9 + payload.count + (hasPayload ? 1 : 0)
-        guard total <= 4096, !(total == 10) else { return [] }
+        let total = encodedLength
+        // 总长 10（只有头 + 一个负载校验字节、无负载）是协议里非法的形状，正常构造不会出现。
+        guard total <= IAP2Packet.maximumLength, total != 10 else { return [] }
         var out: [UInt8] = [
             0xFF, 0x5A,
             UInt8((total >> 8) & 0xFF), UInt8(total & 0xFF),
@@ -64,24 +73,23 @@ public struct IAP2Packet: Equatable, Sendable {
         return out
     }
 
-    /// 只看头部，返回这个包的总长；不合格返回 nil。
-    public static func headerLength(_ header: ArraySlice<UInt8>) -> Int? {
-        guard header.count >= 9 else { return nil }
-        let bytes = Array(header.prefix(9))
-        guard bytes[0] == 0xFF, bytes[1] == 0x5A else { return nil }
-        let size = Int(bytes[2]) << 8 | Int(bytes[3])
-        guard size >= 9, size <= 4096, size != 10 else { return nil }
-        guard zeroSum(bytes[...]) == 0 else { return nil }
+    /// 只看缓冲区头部，返回这个包的总长；字节不够或头部不合法返回 nil。
+    public static func peekLength(_ buffer: [UInt8]) -> Int? {
+        guard buffer.count >= 9 else { return nil }
+        let header = Array(buffer.prefix(9))
+        guard header[0] == 0xFF, header[1] == 0x5A else { return nil }
+        let size = Int(header[2]) << 8 | Int(header[3])
+        guard size >= 9, size <= maximumLength, size != 10 else { return nil }
+        guard zeroSum(header[...]) == 0 else { return nil }
         return size
     }
 
     public static func decode(_ raw: [UInt8]) -> IAP2Packet? {
-        guard raw.count >= 9, headerLength(raw[...]) == raw.count else { return nil }
+        guard raw.count >= 9, peekLength(raw) == raw.count else { return nil }
         var payload: [UInt8] = []
         if raw.count > 9 {
+            guard zeroSum(raw[9...(raw.count - 1)]) == 0 else { return nil }
             payload = Array(raw[9..<(raw.count - 1)])
-            let check = zeroSum(raw[9...(raw.count - 1)])
-            guard check == 0 else { return nil }
         }
         return IAP2Packet(flags: raw[4], sequence: raw[5], acknowledgement: raw[6], session: raw[7], payload: payload)
     }
@@ -89,6 +97,9 @@ public struct IAP2Packet: Equatable, Sendable {
 
 /// 一条控制消息（40 40 头）
 public struct IAP2Message: Equatable, Sendable {
+    /// 控制消息体上限与链路包上限一致，避免消息层比链路层还宽。
+    public static let maximumLength = IAP2Packet.maximumLength
+
     public var identifier: UInt16
     public var body: [UInt8]
 
@@ -99,7 +110,7 @@ public struct IAP2Message: Equatable, Sendable {
 
     public func encode() -> [UInt8] {
         let total = body.count + 6
-        guard total <= Int(UInt16.max) else { return [] }
+        guard total <= IAP2Message.maximumLength else { return [] }
         return [
             0x40, 0x40,
             UInt8((total >> 8) & 0xFF), UInt8(total & 0xFF),
@@ -118,85 +129,122 @@ public struct IAP2Message: Equatable, Sendable {
 }
 
 /// 链路层状态机。写入由外部注入，收到的字节由 `feed` 推进。
-public final class IAP2Link {
+public final class IAP2Link: @unchecked Sendable {
     public enum Phase: String, Sendable {
         case idle, synSent, established, reset, failed
     }
 
-    public private(set) var phase: Phase = .idle
+    /// 回调都在 feed/tick 的调用线程上同步触发，回调里再调本对象的方法不会死锁（递归锁）。
     public var onEvent: (@Sendable (String) -> Void)?
     public var onMessage: (@Sendable (IAP2Message) -> Void)?
 
     private let write: @Sendable ([UInt8]) -> Void
+    private let lock = NSRecursiveLock()
+
+    private var _phase: Phase = .idle
+    public var phase: Phase { locked { _phase } }
+    public var hasPendingData: Bool { locked { !pendingChunks.isEmpty } }
+
     private var rxBuffer: [UInt8] = []
     private var messageBuffer: [UInt8] = []
 
     private var sequence: UInt8 = 0
     private var peerSequence: UInt8 = 0
     private var controlSession: UInt8 = 1
-    private var maximumPacket = 4096
+    private var maximumPacket = IAP2Packet.maximumLength
     private var retransmitSeconds: Double = 2.0
 
+    private var synSequence: UInt8?
     private var lastSynAt: Date?
     private var synAttempts = 0
+    private var lastSynAck: [UInt8] = []
+    private var lastSynAckAt: Date?
     private var pendingChunks: [(sequence: UInt8, chunk: [UInt8], sentAt: Date, attempts: Int)] = []
 
     private let maxSynAttempts = 3
     private let maxDataAttempts = 6
+    private static let offer: [UInt8] = [1, 1, 0x10, 0x00, 0x07, 0xD0, 0x00, 0x16, 5, 1, 1, 0, 2]
 
     public init(write: @escaping @Sendable ([UInt8]) -> Void) {
         self.write = write
     }
 
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
     private func emit(_ text: String) { onEvent?(text) }
+
+    private func sendBytes(_ bytes: [UInt8]) {
+        guard !bytes.isEmpty else {
+            emit("要发的包编码为空，已丢弃")
+            return
+        }
+        write(bytes)
+    }
 
     // MARK: 握手
 
     /// 发 SYN，带上链路参数与控制会话声明。真正的会话从这里开始。
     public func startHandshake(now: Date = Date()) {
-        guard phase == .idle || phase == .failed else { return }
-        synAttempts = 0
-        sendSyn(now: now)
+        locked {
+            guard _phase == .idle || _phase == .failed else { return }
+            synAttempts = 0
+            rxBuffer.removeAll()
+            messageBuffer.removeAll()
+            pendingChunks.removeAll()
+            if synSequence == nil {
+                sequence = sequence &+ 1
+                synSequence = sequence
+            }
+            _phase = .synSent
+            sendSyn(now: now)
+        }
     }
 
     private func sendSyn(now: Date) {
-        // 版本 1、窗口 1、最大包 4096、重传 2000ms、累计应答 22ms、最多重传 5 次、累计应答上限 1，
-        // 末尾三字节是请求的控制会话 (1, 0, 2)。
-        let offer: [UInt8] = [1, 1, 0x10, 0x00, 0x07, 0xD0, 0x00, 0x16, 5, 1, 1, 0, 2]
-        sequence = sequence &+ 1
+        // 重传必须复用同一个序号：对端看到的是"同一个 SYN 又来了"，不是三个不同的 SYN。
+        guard let synSequence else { return }
         let packet = IAP2Packet(flags: IAP2Flags.syn.rawValue,
-                                sequence: sequence,
+                                sequence: synSequence,
                                 acknowledgement: 0,
                                 session: 0,
-                                payload: offer)
+                                payload: Self.offer)
         synAttempts += 1
         lastSynAt = now
-        phase = .synSent
-        write(packet.encode())
-        emit("SYN seq=\(sequence) 尝试 \(synAttempts)")
+        sendBytes(packet.encode())
+        emit("SYN seq=\(synSequence) 尝试 \(synAttempts)")
     }
 
     // MARK: 收包
 
     public func feed(_ bytes: [UInt8]) {
-        rxBuffer.append(contentsOf: bytes)
-        while true {
-            guard let size = IAP2Packet.headerLength(rxBuffer[...]) else {
-                // 头部不完整就等更多字节；头部明显不合法则丢一个字节重新对齐。
-                if rxBuffer.count >= 9 { rxBuffer.removeFirst() } else { return }
-                continue
+        locked {
+            rxBuffer.append(contentsOf: bytes)
+            var guardCounter = 0
+            while guardCounter < 8192 {
+                guardCounter += 1
+                guard let size = IAP2Packet.peekLength(rxBuffer) else {
+                    // 还不够 9 字节就等；够 9 字节但头部不合法，丢 1 字节重新对齐。
+                    if rxBuffer.count >= 9 { rxBuffer.removeFirst() } else { return }
+                    continue
+                }
+                guard rxBuffer.count >= size else { return }
+                let raw = Array(rxBuffer.prefix(size))
+                let packet = IAP2Packet.decode(raw)
+                rxBuffer.removeFirst(size)
+                if let packet { accept(packet) }
             }
-            guard rxBuffer.count >= size else { return }
-            let raw = Array(rxBuffer.prefix(size))
-            rxBuffer.removeFirst(size)
-            guard let packet = IAP2Packet.decode(raw) else { continue }
-            accept(packet)
         }
     }
 
     private func accept(_ packet: IAP2Packet) {
         if packet.flags & IAP2Flags.rst.rawValue != 0 {
-            phase = .reset
+            _phase = .reset
+            pendingChunks.removeAll()
+            messageBuffer.removeAll()
             emit("收到 RST")
             return
         }
@@ -204,9 +252,10 @@ public final class IAP2Link {
             handleSyn(packet)
             return
         }
-        // 对端确认了我们发出去的某个分片
+        // 数据只在线路已建立时处理：残留包不能把消息层喂脏。
+        guard _phase == .established else { return }
         if packet.flags & IAP2Flags.ack.rawValue != 0 {
-            pendingChunks.removeAll { $0.sequence == packet.acknowledgement }
+            acknowledgeUpTo(packet.acknowledgement, hasPayload: !packet.payload.isEmpty)
         }
         guard !packet.payload.isEmpty, packet.flags & IAP2Flags.eak.rawValue == 0 else { return }
         let expected = peerSequence &+ 1
@@ -223,10 +272,34 @@ public final class IAP2Link {
         acknowledge()
     }
 
+    /// 累计确认：ack 表示"该序号及之前都收到了"，按距离删，而不是等值删。
+    private func acknowledgeUpTo(_ ack: UInt8, hasPayload: Bool) {
+        guard let base = pendingChunks.first?.sequence else { return }
+        let ahead = Int((ack &- base) & 0xFF)
+        // 距离过半说明是过期/伪造的 ack（或回绕到很后面），不认。
+        guard ahead < 0x80 else { return }
+        if ahead == 0 {
+            // 只有纯 ACK 且 ack 不认识时才什么都不删；带负载的包会推进 peerSequence，靠下面的分支兜底。
+            if !hasPayload { return }
+        }
+        pendingChunks.removeAll { item in
+            Int((item.sequence &- base) & 0xFF) <= ahead
+        }
+    }
+
     private func handleSyn(_ packet: IAP2Packet) {
         let isAck = packet.flags & IAP2Flags.ack.rawValue != 0
         let payload = packet.payload
-        if isAck, payload.count >= 10 {
+        if isAck {
+            guard payload.count >= 10 else {
+                emit("SYN|ACK 负载太短：\(payload.count)B")
+                return
+            }
+            // 必须确认的是"我们自己那个 SYN 的序号"。
+            if let synSequence, packet.acknowledgement != synSequence {
+                emit("SYN|ACK 确认号 \(packet.acknowledgement) 与 SYN 序号 \(synSequence) 不一致，忽略")
+                return
+            }
             let version = payload[0]
             let window = payload[1]
             let maxSize = Int(payload[2]) << 8 | Int(payload[3])
@@ -239,35 +312,41 @@ public final class IAP2Link {
                     hasControl = true
                 }
             }
-            guard version == 1, window >= 1, maxSize >= 10, hasControl else {
-                phase = .failed
-                emit("链路参数不被接受 version=\(version) window=\(window) max=\(maxSize)")
+            guard version == 1, window >= 1, maxSize >= 11, hasControl else {
+                _phase = .failed
+                emit("链路参数不被接受 version=\(version) window=\(window) max=\(maxSize) 控制会话=\(hasControl)")
                 return
             }
-            maximumPacket = min(maxSize, 4096)
+            maximumPacket = min(maxSize, IAP2Packet.maximumLength)
             retransmitSeconds = max(Double(retryMs) / 1000.0, 0.1)
             peerSequence = packet.sequence
-            phase = .established
+            _phase = .established
             emit("链路建立 max=\(maximumPacket) 重传=\(Int(retransmitSeconds * 1000))ms")
             acknowledge()
             return
         }
-        // 对方主动发 SYN：回 SYN|ACK 并沿用它的参数
-        if !isAck {
-            peerSequence = packet.sequence
-            sequence = sequence &+ 1
-            let reply: [UInt8] = [1, 1, 0x10, 0x00, 0x07, 0xD0, 0x00, 0x16, 5, 1, 1, 0, 2]
-            let ackPacket = IAP2Packet(flags: IAP2Flags.syn.rawValue | IAP2Flags.ack.rawValue,
-                                       sequence: sequence,
-                                       acknowledgement: peerSequence,
-                                       session: 0,
-                                       payload: reply)
-            write(ackPacket.encode())
-            if phase != .established {
-                phase = .established
-                emit("回应了对方的 SYN，链路建立")
-            }
+        // 对方主动发 SYN：回 SYN|ACK。已经建过链就原样重发上次那一份，序号不动。
+        if _phase == .established, !lastSynAck.isEmpty {
+            if let last = lastSynAckAt, Date().timeIntervalSince(last) < 0.05 { return }
+            lastSynAckAt = Date()
+            sendBytes(lastSynAck)
+            emit("对方重发 SYN，原样回 SYN|ACK")
+            return
         }
+        peerSequence = packet.sequence
+        let maxSize = payload.count >= 4 ? min(Int(payload[2]) << 8 | Int(payload[3]), IAP2Packet.maximumLength) : IAP2Packet.maximumLength
+        maximumPacket = max(11, maxSize)
+        sequence = sequence &+ 1
+        let reply = IAP2Packet(flags: IAP2Flags.syn.rawValue | IAP2Flags.ack.rawValue,
+                               sequence: sequence,
+                               acknowledgement: peerSequence,
+                               session: 0,
+                               payload: Self.offer)
+        lastSynAck = reply.encode()
+        lastSynAckAt = Date()
+        _phase = .established
+        sendBytes(lastSynAck)
+        emit("回应了对方的 SYN seq=\(sequence)，链路建立 max=\(maximumPacket)")
     }
 
     private func acknowledge() {
@@ -275,16 +354,17 @@ public final class IAP2Link {
                                 sequence: sequence,
                                 acknowledgement: peerSequence,
                                 session: 0)
-        write(packet.encode())
+        sendBytes(packet.encode())
     }
 
     private func drainMessages() {
         while messageBuffer.count >= 6 {
             let total = Int(messageBuffer[2]) << 8 | Int(messageBuffer[3])
-            guard messageBuffer[0] == 0x40, messageBuffer[1] == 0x40, total >= 6 else {
-                messageBuffer.removeAll()
-                emit("控制消息头非法，缓冲区已清空")
-                return
+            guard messageBuffer[0] == 0x40, messageBuffer[1] == 0x40,
+                  total >= 6, total <= IAP2Message.maximumLength else {
+                // 错位一个字节而已，丢 1 字节继续找下一个 40 40，不要把后续合法消息一起冲掉。
+                messageBuffer.removeFirst()
+                continue
             }
             guard messageBuffer.count >= total else { return }
             let identifier = UInt16(messageBuffer[4]) << 8 | UInt16(messageBuffer[5])
@@ -298,21 +378,26 @@ public final class IAP2Link {
 
     /// 把一条控制消息切片发出去；分片按序编号，等对端 ACK。
     public func send(_ message: IAP2Message, now: Date = Date()) {
-        guard phase == .established else {
-            emit("链路未建立，消息 0x\(String(message.identifier, radix: 16)) 没发出去")
-            return
-        }
-        let raw = message.encode()
-        guard !raw.isEmpty else { return }
-        let chunkLimit = max(1, maximumPacket - 10)
-        var offset = 0
-        while offset < raw.count {
-            let end = min(offset + chunkLimit, raw.count)
-            let chunk = Array(raw[offset..<end])
-            offset = end
-            sequence = sequence &+ 1
-            pendingChunks.append((sequence: sequence, chunk: chunk, sentAt: now, attempts: 1))
-            writePacket(chunk: chunk, sequence: sequence)
+        locked {
+            guard _phase == .established else {
+                emit("链路未建立，消息 0x\(String(message.identifier, radix: 16)) 没发出去")
+                return
+            }
+            let raw = message.encode()
+            guard !raw.isEmpty else {
+                emit("消息 0x\(String(message.identifier, radix: 16)) 编码为空，已丢弃")
+                return
+            }
+            let chunkLimit = max(1, maximumPacket - IAP2Packet.overhead)
+            var offset = 0
+            while offset < raw.count {
+                let end = min(offset + chunkLimit, raw.count)
+                let chunk = Array(raw[offset..<end])
+                offset = end
+                sequence = sequence &+ 1
+                pendingChunks.append((sequence: sequence, chunk: chunk, sentAt: now, attempts: 1))
+                writePacket(chunk: chunk, sequence: sequence)
+            }
         }
     }
 
@@ -322,36 +407,40 @@ public final class IAP2Link {
                                 acknowledgement: peerSequence,
                                 session: controlSession,
                                 payload: chunk)
-        write(packet.encode())
+        sendBytes(packet.encode())
     }
 
     // MARK: 定时
 
     /// 由外部节拍驱动：SYN 超时重发、数据分片超时重发。
     public func tick(now: Date = Date()) {
-        if phase == .synSent, let last = lastSynAt, now.timeIntervalSince(last) >= retransmitSeconds {
-            if synAttempts >= maxSynAttempts {
-                phase = .failed
-                emit("SYN 发了 \(synAttempts) 次没有回应")
+        locked {
+            if _phase == .synSent, let last = lastSynAt, now.timeIntervalSince(last) >= retransmitSeconds {
+                if synAttempts >= maxSynAttempts {
+                    _phase = .failed
+                    emit("SYN 发了 \(synAttempts) 次没有回应")
+                    return
+                }
+                sendSyn(now: now)
                 return
             }
-            sendSyn(now: now)
-            return
-        }
-        guard phase == .established else { return }
-        for index in pendingChunks.indices {
-            let item = pendingChunks[index]
-            guard now.timeIntervalSince(item.sentAt) >= retransmitSeconds else { continue }
-            if item.attempts >= maxDataAttempts {
-                emit("分片 seq=\(item.sequence) 重发 \(item.attempts) 次未确认")
-                pendingChunks.remove(at: index)
-                continue
+            guard _phase == .established else { return }
+            // 从后往前删，避免边遍历边删导致索引越界。
+            var index = pendingChunks.count - 1
+            while index >= 0 {
+                let item = pendingChunks[index]
+                if now.timeIntervalSince(item.sentAt) >= retransmitSeconds {
+                    if item.attempts >= maxDataAttempts {
+                        emit("分片 seq=\(item.sequence) 重发 \(item.attempts) 次未确认，放弃")
+                        pendingChunks.remove(at: index)
+                    } else {
+                        pendingChunks[index].attempts += 1
+                        pendingChunks[index].sentAt = now
+                        writePacket(chunk: item.chunk, sequence: item.sequence)
+                    }
+                }
+                index -= 1
             }
-            pendingChunks[index].attempts += 1
-            pendingChunks[index].sentAt = now
-            writePacket(chunk: item.chunk, sequence: item.sequence)
         }
     }
-
-    public var hasPendingData: Bool { !pendingChunks.isEmpty }
 }

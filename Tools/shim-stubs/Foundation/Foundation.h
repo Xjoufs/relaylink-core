@@ -79,6 +79,19 @@ typedef struct {
 - (void)addObject:(ObjectType)object;
 @end
 
+@interface NSDictionary<__covariant KeyType, __covariant ObjectType> : NSObject <NSFastEnumeration>
++ (instancetype)dictionary;
+- (ObjectType)objectForKey:(KeyType)key;
+- (NSUInteger)count;
+@end
+
+@interface NSException : NSObject
+@property (readonly, copy) NSString *name;
+@property (readonly, copy) NSString *reason;
+@end
+
+void NSLog(NSString *format, ...);
+
 @interface NSData : NSObject
 + (instancetype)dataWithBytes:(const void *)bytes length:(NSUInteger)length;
 @end
