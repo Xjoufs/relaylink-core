@@ -300,7 +300,7 @@ final class InjectionModel: ObservableObject {
         link.onEvent = { line in AccessoryHandle.trace("link: \(line)") }
         link.onMessage = { [weak self] message in
             // 带上投递时刻的代际：链路被重建/会话被停止之后才轮到执行的消息会被丢掉。
-            let deliveredGeneration = generationToken.value
+            let deliveredGeneration = self?.generationToken.value ?? -1
             Task { @MainActor in
                 guard let self else { return }
                 self.guardGeneration = deliveredGeneration
@@ -409,6 +409,7 @@ final class InjectionModel: ObservableObject {
         authFailures = 0
         linkWasEstablished = false
         readyTimeouts = 0
+        guardGeneration = nil
         if let handle {
             // 拆除要打框架的同步调用，不能压在主线程上。
             ioQueue.async { handle.detach() }
