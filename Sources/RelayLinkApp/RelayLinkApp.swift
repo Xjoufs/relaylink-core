@@ -57,7 +57,8 @@ final class SyncFlag: @unchecked Sendable {
 }
 
 final class AccessoryHandle: @unchecked Sendable {
-    private let lock = NSLock()
+    /// 递归锁：框架回调可能在 attach/deliver 的同一调用栈里再进来。
+    private let lock = NSRecursiveLock()
     private let accessory: VirtualAccessory
 
     init(_ accessory: VirtualAccessory) {
@@ -136,6 +137,11 @@ final class InjectionModel: ObservableObject {
     private var generation = 0
     private let generationToken = GenerationToken()
     private var locationTicks = 0
+    /// 这条链路上会话是否已经打开过（避免每拍都推一次 linkOpened）。
+    private var openedForLink = false
+    private var authFailures = 0
+    /// 所有会阻塞的框架调用都排到这条串行队列，主线程只负责节拍与 UI。
+    private let ioQueue = DispatchQueue(label: "com.xjoufs.relaylink.io")
     /// 回调在框架线程上触发，节拍在主 actor 上跑，用一个加锁的布尔传信。
     private let synced = SyncFlag()
     private static let probeBytes: [UInt8] = [0xFF, 0x55, 0x02, 0x00, 0xEE, 0x10]
@@ -168,6 +174,7 @@ final class InjectionModel: ObservableObject {
         attached = true
         generation += 1
         generationToken.value = generation
+        let myGeneration = generation
         do {
             // 先把这类的方法签名落到文件里再动手：万一下面的调用把进程打崩，
             // 诊断文件里仍然留着完整的 type encoding，不用再猜一次。
@@ -176,14 +183,9 @@ final class InjectionModel: ObservableObject {
             note("连接对象：\(accessory.connectionDescription)")
             let handle = AccessoryHandle(accessory)
             let synced = self.synced
-            let link = IAP2Link { bytes in handle.deliver(bytes) }
-            link.onEvent = { line in AccessoryHandle.trace("link: \(line)") }
-            link.onMessage = { message in
-                Task { @MainActor in InjectionModel.handle(message: message, on: self) }
-            }
+            let link = makeLink(for: handle)
             self.link = link
             // 宿主→配件方向：回调里把字节喂回链路层，并立刻应答链路同步请求。
-            let myGeneration = generation
             let token = generationToken
             accessory.onOutbound = { payload in
                 guard token.value == myGeneration else { return }
@@ -203,6 +205,12 @@ final class InjectionModel: ObservableObject {
             accessory.onTrace = { line in AccessoryHandle.trace(line) }
             note("开始建端点…")
             let endpointID = try await Task.detached { [handle] in try handle.attach() }.value
+            // await 期间可能被 stop()：代际变了就把刚建好的东西拆掉，绝不接回模型。
+            guard generationToken.value == myGeneration else {
+                note("挂载过程中被停止，已丢弃这次结果")
+                handle.detach()
+                return
+            }
             note("建端点返回：\(endpointID)")
             self.handle = handle
             running = true
@@ -217,6 +225,23 @@ final class InjectionModel: ObservableObject {
             note(VirtualAccessory.methodCensus())
             running = false
         }
+    }
+
+    /// 造一条链路层：写入走串行队列，消息回到主 actor。
+    private func makeLink(for handle: AccessoryHandle) -> IAP2Link {
+        let link = IAP2Link { bytes in
+            // write 在链路层锁内被调用，绝不能在这里同步做 XPC。
+            self.ioQueue.async { handle.deliver(bytes) }
+        }
+        link.onEvent = { line in AccessoryHandle.trace("link: \(line)") }
+        link.onMessage = { [weak self] message in
+            Task { @MainActor in
+                guard let self else { return }
+                self.receive(message)
+            }
+        }
+        openedForLink = false
+        return link
     }
 
     private func startTicker() {
@@ -260,6 +285,7 @@ final class InjectionModel: ObservableObject {
                     } else {
                         handshakeRounds += 1
                         retryHandshakeAt = now.addingTimeInterval(2.0)
+                        openedForLink = false
                         AccessoryHandle.trace("链路 \(link.phase.rawValue)，第 \(handshakeRounds) 轮重来")
                         link.startHandshake(now: now)
                     }
@@ -267,8 +293,9 @@ final class InjectionModel: ObservableObject {
             case .synSent, .established:
                 break
             }
-            if link.phase == .established, session.phase == .dormant {
-                // 链路真正建立才算打开会话：这一步以前漏了，状态机永远停在 dormant。
+            if link.phase == .established, session.phase == .dormant, !openedForLink {
+                // 链路真正建立才算打开会话，而且只开一次。
+                openedForLink = true
                 applySession(event: .linkOpened)
             }
         }
@@ -277,6 +304,9 @@ final class InjectionModel: ObservableObject {
     }
 
     func stop() {
+        // 先让代际失效，再进行可能阻塞的拆除：否则旧回调会在拆除期间继续喂数据。
+        generation += 1
+        generationToken.value = generation
         ticker?.cancel()
         ticker = nil
         handle?.detach()
@@ -292,8 +322,7 @@ final class InjectionModel: ObservableObject {
         handshakeRounds = 0
         retryHandshakeAt = nil
         locationTicks = 0
-        generation += 1
-        generationToken.value = generation
+        openedForLink = false
         phase = session.phase.rawValue
         note("已摘除")
     }
@@ -305,6 +334,10 @@ final class InjectionModel: ObservableObject {
     }
 
     private func receive(_ message: IAP2Message) {
+        if session.phase == .dormant, link?.phase == .established {
+            openedForLink = true
+            applySession(event: .linkOpened)
+        }
         let bodyHead = message.body.prefix(12).map { byte in String(format: "%02X", byte) }.joined(separator: " ")
         AccessoryHandle.trace("消息 0x\(String(format: "%04X", message.identifier)) body=\(message.body.count)B \(bodyHead)")
         switch message.identifier {
@@ -332,6 +365,7 @@ final class InjectionModel: ObservableObject {
                 } catch {
                     self.note("取证书失败：\(error)")
                     self.send(SessionMessage.authenticationFailed.rawValue, body: [0x01])
+                    self.failAuthentication(code: 0x01)
                 }
             }
 
@@ -340,6 +374,7 @@ final class InjectionModel: ObservableObject {
             guard challenge.count == 32 else {
                 note("挑战长度不对：\(challenge.count)")
                 send(SessionMessage.authenticationFailed.rawValue, body: [0x03])
+                failAuthentication(code: 0x03)
                 return
             }
             Task { [weak self] in
@@ -351,6 +386,7 @@ final class InjectionModel: ObservableObject {
                 } catch {
                     self.note("签名失败：\(error)")
                     self.send(SessionMessage.authenticationFailed.rawValue, body: [0x02])
+                    self.failAuthentication(code: 0x02)
                 }
             }
 
@@ -394,7 +430,18 @@ final class InjectionModel: ObservableObject {
         } else {
             note("发送 0x\(String(format: "%04X", identifier)) \(body.count)B")
         }
-        link.send(IAP2Message(identifier: identifier, body: body))
+        // 写链路会同步走框架的 XPC，排到串行队列，别占主线程。
+        ioQueue.async { link.send(IAP2Message(identifier: identifier, body: body)) }
+    }
+
+    /// 认证失败时本地也要跟着推进；连续失败太多次就停下，别和宿主互相重开。
+    private func failAuthentication(code: UInt8) {
+        authFailures += 1
+        applySession(event: .authenticationFailed(code: code))
+        if authFailures >= 3 {
+            note("认证连续失败 \(authFailures) 次，停止重试")
+            stop()
+        }
     }
 
     private func emitLocationTick() {
@@ -425,6 +472,9 @@ final class InjectionModel: ObservableObject {
             return IAP2Payload.location(sentences: sentences)
         case .resetLink:
             note("重置链路")
+            if let handle {
+                link = makeLink(for: handle)
+            }
             return nil
         case .releaseAccessory:
             note("释放配件")

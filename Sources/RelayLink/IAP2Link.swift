@@ -135,8 +135,16 @@ public final class IAP2Link: @unchecked Sendable {
     }
 
     /// 回调都在 feed/tick 的调用线程上同步触发，回调里再调本对象的方法不会死锁（递归锁）。
-    public var onEvent: (@Sendable (String) -> Void)?
-    public var onMessage: (@Sendable (IAP2Message) -> Void)?
+    private var _onEvent: (@Sendable (String) -> Void)?
+    private var _onMessage: (@Sendable (IAP2Message) -> Void)?
+    public var onEvent: (@Sendable (String) -> Void)? {
+        get { locked { _onEvent } }
+        set { locked { _onEvent = newValue } }
+    }
+    public var onMessage: (@Sendable (IAP2Message) -> Void)? {
+        get { locked { _onMessage } }
+        set { locked { _onMessage = newValue } }
+    }
 
     private let write: @Sendable ([UInt8]) -> Void
     private let lock = NSRecursiveLock()
@@ -175,7 +183,7 @@ public final class IAP2Link: @unchecked Sendable {
         return body()
     }
 
-    private func emit(_ text: String) { onEvent?(text) }
+    private func emit(_ text: String) { _onEvent?(text) }
 
     private func sendBytes(_ bytes: [UInt8]) {
         guard !bytes.isEmpty else {
@@ -190,15 +198,17 @@ public final class IAP2Link: @unchecked Sendable {
     /// 发 SYN，带上链路参数与控制会话声明。真正的会话从这里开始。
     public func startHandshake(now: Date = Date()) {
         locked {
-            guard _phase == .idle || _phase == .failed else { return }
+            // .reset 也必须能重来，否则收到对端 RST 之后这条链路就是死的。
+            guard _phase == .idle || _phase == .failed || _phase == .reset else { return }
             synAttempts = 0
             rxBuffer.removeAll()
             messageBuffer.removeAll()
             pendingChunks.removeAll()
-            if synSequence == nil {
-                sequence = sequence &+ 1
-                synSequence = sequence
-            }
+            lastSynAck.removeAll()
+            lastSynAckAt = nil
+            // 每一轮都用新序号：复用旧序号会让对端把新 SYN 当成重复包丢掉。
+            sequence = sequence &+ 1
+            synSequence = sequence
             _phase = .synSent
             sendSyn(now: now)
         }
@@ -273,15 +283,11 @@ public final class IAP2Link: @unchecked Sendable {
     }
 
     /// 累计确认：ack 表示"该序号及之前都收到了"，按距离删，而不是等值删。
-    private func acknowledgeUpTo(_ ack: UInt8, hasPayload: Bool) {
+    private func acknowledgeUpTo(_ ack: UInt8, hasPayload _: Bool) {
         guard let base = pendingChunks.first?.sequence else { return }
         let ahead = Int((ack &- base) & 0xFF)
         // 距离过半说明是过期/伪造的 ack（或回绕到很后面），不认。
         guard ahead < 0x80 else { return }
-        if ahead == 0 {
-            // 只有纯 ACK 且 ack 不认识时才什么都不删；带负载的包会推进 peerSequence，靠下面的分支兜底。
-            if !hasPayload { return }
-        }
         pendingChunks.removeAll { item in
             Int((item.sequence &- base) & 0xFF) <= ahead
         }
@@ -320,10 +326,19 @@ public final class IAP2Link: @unchecked Sendable {
             maximumPacket = min(maxSize, IAP2Packet.maximumLength)
             retransmitSeconds = max(Double(retryMs) / 1000.0, 0.1)
             peerSequence = packet.sequence
+            if let synSequence { sequence = synSequence }
             _phase = .established
             emit("链路建立 max=\(maximumPacket) 重传=\(Int(retransmitSeconds * 1000))ms")
             acknowledge()
             return
+        }
+        // 对方用新序号发 SYN：说明它那边重启了，按新会话处理，旧的半条消息必须丢掉。
+        if _phase == .established, packet.sequence != peerSequence {
+            pendingChunks.removeAll()
+            messageBuffer.removeAll()
+            rxBuffer.removeAll()
+            lastSynAck.removeAll()
+            emit("对端换了序号，按新会话复位")
         }
         // 对方主动发 SYN：回 SYN|ACK。已经建过链就原样重发上次那一份，序号不动。
         if _phase == .established, !lastSynAck.isEmpty {
@@ -370,7 +385,7 @@ public final class IAP2Link: @unchecked Sendable {
             let identifier = UInt16(messageBuffer[4]) << 8 | UInt16(messageBuffer[5])
             let body = Array(messageBuffer[6..<total])
             messageBuffer.removeFirst(total)
-            onMessage?(IAP2Message(identifier: identifier, body: body))
+            _onMessage?(IAP2Message(identifier: identifier, body: body))
         }
     }
 
@@ -425,21 +440,32 @@ public final class IAP2Link: @unchecked Sendable {
                 return
             }
             guard _phase == .established else { return }
-            // 从后往前删，避免边遍历边删导致索引越界。
-            var index = pendingChunks.count - 1
-            while index >= 0 {
-                let item = pendingChunks[index]
-                if now.timeIntervalSince(item.sentAt) >= retransmitSeconds {
-                    if item.attempts >= maxDataAttempts {
-                        emit("分片 seq=\(item.sequence) 重发 \(item.attempts) 次未确认，放弃")
-                        pendingChunks.remove(at: index)
-                    } else {
-                        pendingChunks[index].attempts += 1
-                        pendingChunks[index].sentAt = now
-                        writePacket(chunk: item.chunk, sequence: item.sequence)
-                    }
+            // 先算，再改，最后发：回调里可能重入（例如对端 RST 直接清空队列），
+            // 边遍历边删或边发都会让下标失效。
+            var retransmit: [(sequence: UInt8, chunk: [UInt8])] = []
+            var giveUp: [UInt8] = []
+            for item in pendingChunks where now.timeIntervalSince(item.sentAt) >= retransmitSeconds {
+                if item.attempts >= maxDataAttempts {
+                    giveUp.append(item.sequence)
+                } else {
+                    retransmit.append((item.sequence, item.chunk))
                 }
-                index -= 1
+            }
+            for item in retransmit {
+                if let index = pendingChunks.firstIndex(where: { $0.sequence == item.sequence }) {
+                    pendingChunks[index].attempts += 1
+                    pendingChunks[index].sentAt = now
+                }
+            }
+            if !giveUp.isEmpty {
+                // 一条消息少任何一片，对端都拼不出来；整条放弃比对端收到半条要好。
+                for sequence in giveUp {
+                    emit("分片 seq=\(sequence) 重发 \(maxDataAttempts) 次未确认，整批放弃")
+                }
+                pendingChunks.removeAll { giveUp.contains($0.sequence) }
+            }
+            for item in retransmit where !giveUp.contains(item.sequence) {
+                writePacket(chunk: item.chunk, sequence: item.sequence)
             }
         }
     }
