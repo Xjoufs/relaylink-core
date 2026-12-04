@@ -4,7 +4,6 @@
 //  装配件、建通道、把库的 Effect 变成线上字节、把界面上的按钮接到状态机。
 //  没有它就没有 IPA——framework 是装不进手机的。
 //
-import CoreLocation
 import SwiftUI
 import UIKit
 import RelayLink
@@ -347,138 +346,6 @@ final class InjectionModel: NSObject, ObservableObject {
     /// 300 ms 一拍：推进同步探测、推进链路重传、在定位阶段发流。
     /// 只为"活着 + 有定位请求"而存在：不消费坐标，读到的值直接丢掉。
     /// 没有它，App 一进后台就被挂起，iAP2 链路随之断掉，宿主永远不会来订阅。
-    private let keepAlive = CLLocationManager()
-    private var keepAliveReady = false
-    private var escalationTask: Task<Void, Never>?
-    private var escalationReconnected = false
-    private var lastFixKey = ""
-    /// 单次实验窗口：到点自动摘除，绝不把定位消费者留在手机里。
-    private var experimentTask: Task<Void, Never>?
-    @Published private(set) var experimentRemaining = 0
-
-    private var isForeground: Bool {
-        UIApplication.shared.applicationState == .active
-    }
-
-    /// 导航级订阅：精度越高，系统越可能把定位请求交给外部配件，从而下发"开始定位"。
-    /// delegate 必须在请求授权之前就挂上，否则用户点"允许"之后没有任何代码把订阅真正开起来。
-    private func startKeepAlive() {
-        keepAlive.delegate = self
-        let status = keepAlive.authorizationStatus
-        if status == .notDetermined {
-            guard isForeground else {
-                AccessoryHandle.trace("keepalive: 在后台，等回到前台再请求授权")
-                return
-            }
-            keepAlive.requestWhenInUseAuthorization()
-            AccessoryHandle.trace("keepalive: 首次请求定位授权")
-            return
-        }
-        configureKeepAlive()
-    }
-
-    private func configureKeepAlive() {
-        let status = keepAlive.authorizationStatus
-        guard status == .authorizedWhenInUse || status == .authorizedAlways else {
-            keepAliveReady = false
-            AccessoryHandle.trace("keepalive: 未获授权（\(status.rawValue)），等用户允许")
-            return
-        }
-        // 只要 WhenInUse：不再申请 Always、不再申请临时全精度、不开后台定位。
-        // 目的很简单——实验最多 60 秒且全程前台，绝不在用户手机里留一个长期定位消费者。
-        keepAliveReady = true
-        keepAlive.delegate = self
-        keepAlive.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        keepAlive.pausesLocationUpdatesAutomatically = false
-        keepAlive.activityType = .otherNavigation
-        if let last = keepAlive.location {
-            AccessoryHandle.trace("keepalive: 收到过定位 fix，来源=\(last.sourceInformation?.isProducedByAccessory == true ? "配件" : "内部")，精度=\(last.horizontalAccuracy)")
-        }
-        // 不做后台活动会话：整个实验限定在前台 60 秒内完成。
-        // startUpdatingLocation 本身幂等，不需要自己维护"是否在更新"的镜像标志。
-        keepAlive.startUpdatingLocation()
-        AccessoryHandle.trace("keepalive: 前台导航级订阅已开启（授权 \(status.rawValue)，精度档 \(keepAlive.accuracyAuthorization == .fullAccuracy ? "full" : "reduced")）")
-    }
-
-    /// 第一级：只改精度档再重订，不 stop——停更新会让系统认为消费者归零，可能换来"停止定位"。
-    private func nudgeKeepAlive() {
-        guard keepAliveReady else { return }
-        keepAlive.desiredAccuracy = kCLLocationAccuracyBest
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, self.keepAliveReady else { return }
-            self.keepAlive.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-            self.keepAlive.startUpdatingLocation()
-            AccessoryHandle.trace("keepalive: 精度档 best→navigation 后重订")
-        }
-    }
-
-    /// 第二级：硬脉冲（停更新 + 重新开始），强制系统重估供应方。只在前台做。
-    private func pulseKeepAlive() {
-        guard keepAliveReady else { return }
-        keepAlive.stopUpdatingLocation()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let self, self.keepAliveReady else { return }
-            self.configureKeepAlive()
-            AccessoryHandle.trace("keepalive: 已脉冲重订（前台=\(self.isForeground)）")
-        }
-    }
-
-    /// 回到前台时补一次：后台被跳过的授权请求、后台不能新建的后台会话，都在这里补上。
-    func resumeKeepAliveIfNeeded() {
-        guard running, session.phase == .ready || session.phase == .streaming else { return }
-        startKeepAlive()
-        if session.phase == .ready { scheduleSubscriptionEscalation() }
-    }
-
-    private func stopKeepAlive() {
-        escalationTask?.cancel()
-        escalationTask = nil
-        escalationReconnected = false
-        keepAliveReady = false
-        keepAlive.stopUpdatingLocation()
-        keepAlive.delegate = nil
-        lastFixKey = ""
-    }
-
-    /// 认证通过后仍等不到"开始定位"时的升级序列：两次提精度 → 一次硬脉冲 → 一次整段重挂。
-    private func scheduleSubscriptionEscalation() {
-        escalationTask?.cancel()
-        escalationReconnected = false
-        let myGeneration = generation
-        escalationTask = Task { @MainActor [weak self] in
-            for attempt in 1...3 {
-                let delay: UInt64 = attempt == 1 ? 1_500_000_000 : 2_000_000_000
-                try? await Task.sleep(nanoseconds: delay)
-                guard let self, !Task.isCancelled,
-                      self.generation == myGeneration,
-                      self.running, self.session.phase == .ready else { return }
-                guard self.keepAliveReady else {
-                    // 授权弹窗还挂着时先不动链路：等 delegate 的授权回调把升级重新排上。
-                    AccessoryHandle.trace("订阅升级：等用户允许定位后再继续")
-                    return
-                }
-                AccessoryHandle.trace("订阅升级 \(attempt)/3（\(attempt < 3 ? "改精度档" : "硬脉冲")）")
-                if attempt < 3 {
-                    self.nudgeKeepAlive()
-                } else {
-                    self.pulseKeepAlive()
-                }
-            }
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard let self, !Task.isCancelled,
-                  self.generation == myGeneration,
-                  self.running, self.session.phase == .ready else { return }
-            guard self.keepAliveReady, !self.escalationReconnected else {
-                AccessoryHandle.trace("订阅升级：定位还没真正跑起来，跳过重挂")
-                return
-            }
-            self.escalationReconnected = true
-            // RST 之后不能在同一条连接上重发 SYN，必须整段拆掉重挂（这条路径已实测可用）。
-            AccessoryHandle.trace("订阅升级：仍未订阅，重新挂载一次")
-            self.scheduleReattach()
-        }
-    }
-
     /// 拆掉当前挂载并重新挂一次。宿主对旧端点已经记成"复位"状态，原地重发 SYN 只会继续收 RST。
     private func scheduleReattach() {
         guard !reattachScheduled else { return }
@@ -593,8 +460,6 @@ final class InjectionModel: NSObject, ObservableObject {
         experimentTask = nil
         experimentRemaining = 0
         setScreenAwake(false)
-        // 只有用户主动停止才关掉定位订阅；自动重挂期间必须继续维持消费者身份。
-        if userInitiated { stopKeepAlive() }
         reattachScheduled = false
         authFailures = 0
         linkWasEstablished = false
@@ -734,11 +599,7 @@ final class InjectionModel: NSObject, ObservableObject {
             note("阶段 \(before.rawValue) -> \(session.phase.rawValue)")
             // 成功进到 ready/streaming 就把失败计数清掉，否则历史失败会累加成"一失败就停"。
             if session.phase == .ready {
-                startKeepAlive()
-                scheduleSubscriptionEscalation()
-            } else {
-                escalationTask?.cancel()
-                escalationTask = nil
+                note("已认证；请打开地图点定位，让系统向本配件要坐标")
             }
         if session.phase == .streaming { readyIdleNoted = false }
             if session.phase == .ready || session.phase == .streaming { authFailures = 0 }
@@ -821,48 +682,6 @@ final class InjectionModel: NSObject, ObservableObject {
         case .note(let text):
             note(text)
             return nil
-        }
-    }
-}
-
-extension InjectionModel: CLLocationManagerDelegate {
-    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let status = manager.authorizationStatus
-        Task { @MainActor [weak self] in
-            AccessoryHandle.trace("keepalive: 授权变化 -> \(status.rawValue)")
-            // 用户刚点完"允许"，这里必须把订阅真正开起来，否则永远等不到开始定位。
-            guard let self, self.running else { return }
-            if status == .authorizedWhenInUse || status == .authorizedAlways {
-                self.configureKeepAlive()
-                // 首装时用户点"允许"往往晚于升级序列的 1.5s 起点，这里把它接回来。
-                if self.running, self.session.phase == .ready {
-                    self.scheduleSubscriptionEscalation()
-                }
-            }
-        }
-    }
-
-    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let last = locations.last else { return }
-        let fromAccessory = last.sourceInformation?.isProducedByAccessory == true
-        let accuracy = String(format: "%.0f", last.horizontalAccuracy)
-        let stamp = Int(last.timestamp.timeIntervalSince1970)
-        let accuracyAuth = manager.accuracyAuthorization
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            // 导航级每秒好几个 fix，只在来源变化或每 30 秒记一次，别把主线程耗在写盘上。
-            let key = "\(fromAccessory)/\(stamp / 30)"
-            guard key != self.lastFixKey else { return }
-            self.lastFixKey = key
-            AccessoryHandle.trace("keepalive: fix 来源=\(fromAccessory ? "配件" : "内部") 精度=\(accuracy)m 精度档=\(accuracyAuth == .fullAccuracy ? "full" : "reduced")")
-        }
-        // 读到的真实坐标直接丢掉：这个 App 只是想持续有人取定位。
-    }
-
-    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        let text = error.localizedDescription
-        Task { @MainActor in
-            AccessoryHandle.trace("keepalive: 定位失败 \(text)")
         }
     }
 }

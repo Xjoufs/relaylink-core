@@ -28,7 +28,7 @@ struct ContentView: View {
         // 进后台时系统会自己把常亮关掉，回前台必须补回来，否则一锁屏链路就断。
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                model.resumeKeepAliveIfNeeded()
+                
                 model.rearmScreenAwake()
             }
         }
@@ -124,6 +124,13 @@ struct ContentView: View {
                     .font(.system(.caption, design: .monospaced))
                     .keyboardType(.numberPad)
                     .frame(width: 64)
+            }
+
+            if model.running {
+                Text("认证通过后，切到「地图」点一下定位按钮，让系统来向本配件要坐标")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             HStack(spacing: 10) {
