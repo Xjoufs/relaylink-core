@@ -1,7 +1,7 @@
 ﻿# 一键：触发构建 → 等待 → 下载 → 安装 → 拉起。断网时自动重试。
 param([switch]$SkipRun, [switch]$InstallOnly)
 $ErrorActionPreference = "Continue"
-$repo = "Xjoufs/relaylink-cleanroom"
+$repo = "Xjoufs/relaylink-core"
 $pdm = "C:\Users\zhou_\AppData\Local\Programs\Python\Python312\Scripts\pymobiledevice3.exe"
 function Try-Gh([scriptblock]$block, [int]$times = 8) {
     for ($i = 1; $i -le $times; $i++) {

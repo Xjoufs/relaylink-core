@@ -1,4 +1,4 @@
-# iOS 上的虚拟配件通道：实测结论（截至 2026-12-03 21:00）
+﻿# iOS 上的虚拟配件通道：实测结论（截至 2026-12-03 21:00）
 
 本文只记录**实测得到的事实**与**已被证伪的假设**。每条结论后面标了证据来源（trace 行 / syslog 行 / 方法表），后续任何人接手都可以复现。
 
@@ -56,7 +56,7 @@ DeviceCompatibility  = "<null>"
 
 ```
 # 构建（macOS 作业 + 签名 IPA）
-gh workflow run apple.yml --ref main --repo Xjoufs/relaylink-cleanroom
+gh workflow run apple.yml --ref main --repo Xjoufs/relaylink-core
 gh run download <run-id> -n RelayLink-adhoc-ipa -D out\dl-ipa
 
 # 安装与拉起（锁屏时拉不起来，属系统行为）

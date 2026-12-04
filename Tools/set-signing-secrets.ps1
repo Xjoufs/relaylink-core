@@ -1,4 +1,4 @@
-# 把签名物料写进 GitHub 的 ios-signing 环境。
+﻿# 把签名物料写进 GitHub 的 ios-signing 环境。
 #   .\Tools\set-signing-secrets.ps1 -Profile <path.mobileprovision> -P12 <path.p12> `
 #        -P12Password <p12密码> -BundleId com.xjoufs.relaylink
 # 校验不通过就直接退出，不会写半套。
@@ -9,7 +9,7 @@ param(
     [string]$BundleId = "com.xjoufs.relaylink",
     [string]$TeamId = "P3VKDRWCK6",
     [string]$Udid = "00008110-000A2D8E0E30A01E",
-    [string]$Repo = "Xjoufs/relaylink-cleanroom",
+    [string]$Repo = "Xjoufs/relaylink-core",
     [string]$Environment = "ios-signing"
 )
 

@@ -1,4 +1,4 @@
-# 交接：私有传输框架在 iOS 27 上的运行时兼容排查
+﻿# 交接：私有传输框架在 iOS 27 上的运行时兼容排查
 
 ## 一句话
 一个 iOS App 通过 `dlopen` 加载系统私有框架 `CoreAccessories.framework`，用 `ACCTransportClient` 注册一个虚拟配件端点。在 iOS 18 / 26 上工作正常，在 **iOS 27.2.1** 上连续三处 ABI 变化把流程打断。现在需要有人把「运行时自适应」这一层写对。
@@ -9,7 +9,7 @@
 - 签名：Ad Hoc（`Apple Distribution` + 含 UDID 的 profile），已能成功安装运行
 - 代码：Swift 主逻辑 + 一个 Objective-C shim（`Sources/RelayShim/TransportShim.m`）做 `objc_msgSend` 强类型转发。**Swift 侧不能直接用 `NSInvocation`（`NS_SWIFT_UNAVAILABLE`），所以动态调用必须留在 ObjC。**
 - 产物：`E:\WLOC\cleanroom\out\adhoc\RelayLink.ipa`（196 KB，可安装）
-- 仓库：`Xjoufs/relaylink-cleanroom`（private）
+- 仓库：`Xjoufs/relaylink-core`（private）
 
 ## 已调用的私有 API 面
 | 用途 | selector | 返回值 |
