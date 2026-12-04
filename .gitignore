@@ -1,4 +1,4 @@
-# 凭据永不入库
+﻿# 凭据永不入库
 *.p7b
 *.pk8
 *.p12
@@ -23,3 +23,9 @@ __pycache__/
 *.pyc
 
 .DS_Store
+
+# 设备诊断包（整机进程表/功耗日志/遥测，绝不入库）
+*.ips/
+*.ips
+*.session
+mock-cert.der
