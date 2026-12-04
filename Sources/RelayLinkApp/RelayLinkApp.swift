@@ -343,9 +343,10 @@ final class InjectionModel: NSObject, ObservableObject {
         }
     }
 
-    /// 300 ms 一拍：推进同步探测、推进链路重传、在定位阶段发流。
-    /// 只为"活着 + 有定位请求"而存在：不消费坐标，读到的值直接丢掉。
-    /// 没有它，App 一进后台就被挂起，iAP2 链路随之断掉，宿主永远不会来订阅。
+    /// 单次实验窗口：从挂载成功起最多 60 秒，到点自动摘除，绝不把配件留在手机里。
+    private var experimentTask: Task<Void, Never>?
+    @Published private(set) var experimentRemaining = 0
+
     /// 拆掉当前挂载并重新挂一次。宿主对旧端点已经记成"复位"状态，原地重发 SYN 只会继续收 RST。
     private func scheduleReattach() {
         guard !reattachScheduled else { return }
