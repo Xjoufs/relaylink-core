@@ -366,7 +366,7 @@ final class InjectionModel: NSObject, ObservableObject {
             keepAliveAskedAlways = true
             keepAlive.requestAlwaysAuthorization()
         }
-        if keepAlive.accuracyAuthorization == .reduced, isForeground {
+        if keepAlive.accuracyAuthorization == .reducedAccuracy, isForeground {
             keepAlive.requestTemporaryFullAccuracyAuthorization(withPurposeKey: "Navigation")
         }
 
