@@ -61,6 +61,15 @@ jobs:
             -scheme RelayLink \
             -destination '${{ steps.sim.outputs.destination }}' \
             CODE_SIGNING_ALLOWED=NO
+      # 单测作业只编 RelayLink 框架，App 壳的类型错误要等到昂贵的签名作业才暴露。
+      # 这里先编一次 App target，把编译器当最便宜的门禁。
+      - name: xcodebuild build App（类型门禁）
+        run: |
+          xcodebuild build \
+            -project RelayLink.xcodeproj \
+            -scheme RelayLinkApp \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
 
 
   # 未签名 IPA 作业已裁掉：它与 signed-ipa 编译同一份代码，纯重复烧 macOS 额度。
