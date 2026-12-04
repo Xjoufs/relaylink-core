@@ -1,4 +1,4 @@
-//
+﻿//
 //  最小宿主壳。
 //
 //  装配件、建通道、把库的 Effect 变成线上字节、把界面上的按钮接到状态机。
@@ -6,6 +6,7 @@
 //
 import SwiftUI
 import UIKit
+import CoreLocation
 import RelayLink
 
 @main
