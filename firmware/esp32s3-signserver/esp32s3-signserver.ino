@@ -1,4 +1,4 @@
-﻿// ESP32-S3 签名服务器：把 MFi 认证协处理器变成一个可以远程调用的签名端点。
+// ESP32-S3 签名服务器：把 MFi 认证协处理器变成一个可以远程调用的签名端点。
 //
 // 为什么要这个：
 //   私钥在芯片里出不来，所以"签名"这件事只能发生在芯片旁边。
@@ -544,6 +544,35 @@ static void handleSerial() {
   } else if (command == 'b') {
     busRecover();
     Serial.println("总线：已重铺");
+  } else if (command == 'e') {
+    // 电气层体检：先看两根线静止电平（外部上拉在不在、有没有被拉死），
+    // 再按地址扫一遍，确认总线上到底有没有器件应答。
+    Wire.end();
+    pinMode(PIN_SDA, INPUT_PULLUP);
+    pinMode(PIN_SCL, INPUT_PULLUP);
+    delay(5);
+    int sdaLevel = digitalRead(PIN_SDA);
+    int sclLevel = digitalRead(PIN_SCL);
+    Serial.printf("电平：SDA(IO%d)=%d SCL(IO%d)=%d（1=高，0=被拉低）\n",
+                  PIN_SDA, sdaLevel, PIN_SCL, sclLevel);
+    Wire.begin(PIN_SDA, PIN_SCL, I2C_HZ);
+    delay(5);
+    for (int clock = 0; clock < 2; ++clock) {
+      Wire.setClock(clock == 0 ? 100000 : 50000);
+      String found;
+      for (uint8_t address = 0x08; address < 0x78; ++address) {
+        Wire.beginTransmission(address);
+        if (Wire.endTransmission(true) == 0) {
+          found += " 0x";
+          char hex[4];
+          snprintf(hex, sizeof(hex), "%02X", address);
+          found += hex;
+        }
+      }
+      Serial.printf("扫描 %d Hz：%s\n", clock == 0 ? 100000 : 50000,
+                    found.length() ? found.c_str() : "无器件应答");
+    }
+    Wire.setClock(I2C_HZ);
   } else if (command == 'c') {
     if (acquireCertificate()) {
       Serial.printf("证书：%u 字节 ", (unsigned)gCertificateLength);
@@ -583,7 +612,7 @@ void setup() {
   }
 
   connectWiFi();
-  Serial.println("就绪：i 状态 / p 自检 / c 证书 / s 试签 / b 总线恢复 / d 重拨");
+  Serial.println("就绪：i 状态 / p 自检 / c 证书 / s 试签 / b 总线恢复 / e 电气体检 / d 重拨");
 }
 
 void loop() {
