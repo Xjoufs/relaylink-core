@@ -400,7 +400,7 @@ public final class IAP2Link: @unchecked Sendable {
             }
             outOfOrderCount = 0
             _phase = .established
-            emit("链路建立 max=\(maximumPacket) 重传=\(Int(retransmitSeconds * 1000))ms")
+            emit("链路建立 max=\(maximumPacket) 重传=\(Int(retransmitSeconds * 1000))ms 我方序号=\(sequence) 对端序号=\(peerSequence)")
             acknowledge()
             return
         }

@@ -514,7 +514,9 @@ public final class VirtualAccessory {
         // 方向很关键：配件→宿主走 processIncomingData（Reloc 实测路径），
         // sendOutgoingData 是宿主→配件，拿它发探测帧不会有回声。
         let accepted = RLXProcessIncomingData(client, payload, endpointIdentifier)
-        onTrace?("deliver \(bytes.count)B accepted=\(accepted)")
+        // 把发出去的包头也打出来：握手被对端 RST 时，唯一的判据就是"我到底发了什么"。
+        let head = bytes.prefix(10).map { byte in String(format: "%02X", byte) }.joined(separator: " ")
+        onTrace?("deliver \(bytes.count)B accepted=\(accepted) \(head)")
         if !accepted {
             throw BridgeError.invocationFailed("processIncomingData 拒收了 \(bytes.count) 字节")
         }
