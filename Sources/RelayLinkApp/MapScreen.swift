@@ -30,7 +30,10 @@ struct ContentView: View {
         }
         // 进后台时系统会自己把常亮关掉，回前台必须补回来，否则一锁屏链路就断。
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { model.rearmScreenAwake() }
+            if phase == .active {
+                model.resumeKeepAliveIfNeeded()
+                model.rearmScreenAwake()
+            }
         }
     }
 
@@ -137,7 +140,7 @@ struct ContentView: View {
                 .disabled(model.running || model.attaching)
 
                 Button {
-                    model.stop()
+                    model.stop(userInitiated: true)
                 } label: {
                     Label("停止", systemImage: "stop.fill").frame(maxWidth: .infinity)
                 }

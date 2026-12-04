@@ -328,7 +328,6 @@ final class InjectionModel: NSObject, ObservableObject {
     /// 没有它，App 一进后台就被挂起，iAP2 链路随之断掉，宿主永远不会来订阅。
     private let keepAlive = CLLocationManager()
     private var keepAliveReady = false
-    private var keepAliveUpdating = false
     private var keepAliveSession: CLBackgroundActivitySession?
     private var keepAliveAskedAlways = false
     private var escalationTask: Task<Void, Never>?
@@ -345,6 +344,10 @@ final class InjectionModel: NSObject, ObservableObject {
         keepAlive.delegate = self
         let status = keepAlive.authorizationStatus
         if status == .notDetermined {
+            guard isForeground else {
+                AccessoryHandle.trace("keepalive: 在后台，等回到前台再请求授权")
+                return
+            }
             keepAlive.requestWhenInUseAuthorization()
             AccessoryHandle.trace("keepalive: 首次请求定位授权")
             return
@@ -377,28 +380,25 @@ final class InjectionModel: NSObject, ObservableObject {
         if let last = keepAlive.location {
             AccessoryHandle.trace("keepalive: 收到过定位 fix，来源=\(last.sourceInformation?.isProducedByAccessory == true ? "配件" : "内部")，精度=\(last.horizontalAccuracy)")
         }
-        // 后台活动会话必须先于 startUpdatingLocation 创建，且不以前台为前提：
-        // 一旦在后台把会话作废又重建，重建出来的无效，之后就再也拿不到后台执行资格。
-        if keepAliveSession == nil {
+        // 后台活动会话要在 startUpdatingLocation 之前建好；但系统只认可"在活跃状态下创建"的会话，
+        // 所以首次创建要求前台，之后靠 stopKeepAlive 只在前后台可用的时机作废。
+        if keepAliveSession == nil, isForeground {
             keepAliveSession = CLBackgroundActivitySession()
         }
-        if !keepAliveUpdating {
-            keepAlive.startUpdatingLocation()
-            keepAliveUpdating = true
-        }
+        // startUpdatingLocation 本身幂等，不需要自己维护"是否在更新"的镜像标志。
+        keepAlive.startUpdatingLocation()
         AccessoryHandle.trace("keepalive: 导航级订阅已开启（授权 \(status.rawValue)，精度档 \(keepAlive.accuracyAuthorization == .fullAccuracy ? "full" : "reduced")，后台会话 \(keepAliveSession != nil)）")
     }
 
     /// 第一级：只改精度档再重订，不 stop——停更新会让系统认为消费者归零，可能换来"停止定位"。
     private func nudgeKeepAlive() {
         guard keepAliveReady else { return }
-        keepAlive.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+        keepAlive.desiredAccuracy = kCLLocationAccuracyBest
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self, self.keepAliveReady else { return }
             self.keepAlive.desiredAccuracy = kCLLocationAccuracyBestForNavigation
             self.keepAlive.startUpdatingLocation()
-            self.keepAliveUpdating = true
-            AccessoryHandle.trace("keepalive: 精度档 nearest→navigation 后重订")
+            AccessoryHandle.trace("keepalive: 精度档 best→navigation 后重订")
         }
     }
 
@@ -406,14 +406,24 @@ final class InjectionModel: NSObject, ObservableObject {
     private func pulseKeepAlive() {
         guard keepAliveReady else { return }
         keepAlive.stopUpdatingLocation()
-        keepAliveUpdating = false
-        keepAliveSession?.invalidate()
-        keepAliveSession = nil
+        // 后台会话只能在前后台都可用的情况下重建；一旦在后台作废就再也拿不回来，
+        // 所以只有前台才做"作废 + 重建"，后台只重启更新。
+        if isForeground {
+            keepAliveSession?.invalidate()
+            keepAliveSession = nil
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self, self.keepAliveReady else { return }
             self.configureKeepAlive()
-            AccessoryHandle.trace("keepalive: 已脉冲重订")
+            AccessoryHandle.trace("keepalive: 已脉冲重订（前台=\(self.isForeground)）")
         }
+    }
+
+    /// 回到前台时补一次：后台被跳过的授权请求、后台不能新建的后台会话，都在这里补上。
+    func resumeKeepAliveIfNeeded() {
+        guard running, session.phase == .ready || session.phase == .streaming else { return }
+        startKeepAlive()
+        if session.phase == .ready { scheduleSubscriptionEscalation() }
     }
 
     private func stopKeepAlive() {
@@ -421,12 +431,15 @@ final class InjectionModel: NSObject, ObservableObject {
         escalationTask = nil
         escalationReconnected = false
         keepAliveReady = false
-        keepAliveUpdating = false
         keepAlive.stopUpdatingLocation()
-        keepAliveSession?.invalidate()
-        keepAliveSession = nil
+        // 后台里作废会话等于永久失去后台执行资格（系统不允许后台新建），只在前台作废。
+        if isForeground {
+            keepAliveSession?.invalidate()
+            keepAliveSession = nil
+        }
         keepAlive.delegate = nil
         keepAliveAskedAlways = false
+        lastFixKey = ""
     }
 
     /// 认证通过后仍等不到"开始定位"时的升级序列：两次提精度 → 一次硬脉冲 → 一次整段重挂。
@@ -442,7 +455,8 @@ final class InjectionModel: NSObject, ObservableObject {
                       self.generation == myGeneration,
                       self.running, self.session.phase == .ready else { return }
                 guard self.keepAliveReady else {
-                    AccessoryHandle.trace("订阅升级：定位订阅还没起来（可能未授权），不做升级")
+                    // 授权弹窗还挂着时先不动链路：等 delegate 的授权回调把升级重新排上。
+                    AccessoryHandle.trace("订阅升级：等用户允许定位后再继续")
                     return
                 }
                 AccessoryHandle.trace("订阅升级 \(attempt)/3（\(attempt < 3 ? "改精度档" : "硬脉冲")）")
@@ -456,7 +470,10 @@ final class InjectionModel: NSObject, ObservableObject {
             guard let self, !Task.isCancelled,
                   self.generation == myGeneration,
                   self.running, self.session.phase == .ready else { return }
-            guard self.keepAliveReady, !self.escalationReconnected else { return }
+            guard self.keepAliveReady, !self.escalationReconnected else {
+                AccessoryHandle.trace("订阅升级：定位还没真正跑起来，跳过重挂")
+                return
+            }
             self.escalationReconnected = true
             // RST 之后不能在同一条连接上重发 SYN，必须整段拆掉重挂（这条路径已实测可用）。
             AccessoryHandle.trace("订阅升级：仍未订阅，重新挂载一次")
@@ -476,15 +493,17 @@ final class InjectionModel: NSObject, ObservableObject {
             return
         }
         reattachScheduled = true
+        let baseline = generation
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.reattachScheduled = false }
+            // 排完任务到任务真正开跑之间，用户可能已经点过停止。
+            guard !Task.isCancelled, self.generation == baseline else { return }
             self.note("重新挂载：先摘除再挂上")
+            // 自动重挂不能顺手把定位订阅关掉：后台里关掉就再也起不来了。
             self.stop(userInitiated: false)
-            // stop() 自己会把代际加一，所以基准要取 stop 之后的值。
             let expected = self.generation
             try? await Task.sleep(nanoseconds: 1_200_000_000)
-            // 代际又变了 = 用户在这 1.2 秒里点过停止（或又排了别的重挂），这一轮作废。
             guard !Task.isCancelled, self.generation == expected, !self.running else { return }
             await self.start()
         }
@@ -562,7 +581,7 @@ final class InjectionModel: NSObject, ObservableObject {
         emitLocationTick()
     }
 
-    func stop(userInitiated: Bool = true) {
+    func stop(userInitiated: Bool = false) {
         if userInitiated { reattachRounds = 0 }
         // 新会话不能继承上一轮挂起的订阅请求：否则一进 ready 就伪造宿主订阅、直接开流，
         // 而 phase 一旦是 streaming，ready 的超时兜底就再也不会触发。
@@ -573,7 +592,9 @@ final class InjectionModel: NSObject, ObservableObject {
         ticker?.cancel()
         ticker = nil
         setScreenAwake(false)
-        stopKeepAlive()
+        // 只有用户主动停止才关掉定位订阅；自动重挂期间必须继续维持消费者身份。
+        if userInitiated { stopKeepAlive() }
+        reattachScheduled = false
         authFailures = 0
         linkWasEstablished = false
         readyIdleNoted = false
@@ -812,6 +833,10 @@ extension InjectionModel: CLLocationManagerDelegate {
             guard let self, self.running else { return }
             if status == .authorizedWhenInUse || status == .authorizedAlways {
                 self.configureKeepAlive()
+                // 首装时用户点"允许"往往晚于升级序列的 1.5s 起点，这里把它接回来。
+                if self.running, self.session.phase == .ready {
+                    self.scheduleSubscriptionEscalation()
+                }
             }
         }
     }
@@ -821,13 +846,14 @@ extension InjectionModel: CLLocationManagerDelegate {
         let fromAccessory = last.sourceInformation?.isProducedByAccessory == true
         let accuracy = String(format: "%.0f", last.horizontalAccuracy)
         let stamp = Int(last.timestamp.timeIntervalSince1970)
+        let accuracyAuth = manager.accuracyAuthorization
         Task { @MainActor [weak self] in
             guard let self else { return }
             // 导航级每秒好几个 fix，只在来源变化或每 30 秒记一次，别把主线程耗在写盘上。
             let key = "\(fromAccessory)/\(stamp / 30)"
             guard key != self.lastFixKey else { return }
             self.lastFixKey = key
-            AccessoryHandle.trace("keepalive: fix 来源=\(fromAccessory ? "配件" : "内部") 精度=\(accuracy)m 精度档=\(manager.accuracyAuthorization == .fullAccuracy ? "full" : "reduced")")
+            AccessoryHandle.trace("keepalive: fix 来源=\(fromAccessory ? "配件" : "内部") 精度=\(accuracy)m 精度档=\(accuracyAuth == .fullAccuracy ? "full" : "reduced")")
         }
         // 读到的真实坐标直接丢掉：这个 App 只是想持续有人取定位。
     }
