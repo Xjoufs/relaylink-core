@@ -277,6 +277,7 @@ final class InjectionModel: NSObject, ObservableObject {
             phase = session.phase.rawValue
             startTicker()
             setScreenAwake(true)
+            startExperimentWindow()
         // 会话建立后手机一自动锁屏，进程被挂起，iAP2 链路与定位流一起断。
         // 这是工具类 App 的常规做法：前台时保持屏幕常亮。
         UIApplication.shared.isIdleTimerDisabled = true
@@ -288,6 +289,26 @@ final class InjectionModel: NSObject, ObservableObject {
             note(VirtualAccessory.methodCensus())
             running = false
             setScreenAwake(false)
+        }
+    }
+
+    /// 单次实验窗口：从挂载成功起最多 60 秒，到点自动摘除。
+    /// 这不是"省电"选项——是一个 60 秒的硬上限：定位消费者不会在你手机里过夜。
+    private func startExperimentWindow() {
+        experimentTask?.cancel()
+        experimentRemaining = 60
+        let myGeneration = generation
+        experimentTask = Task { @MainActor [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !Task.isCancelled, self.generation == myGeneration, self.running else { return }
+                self.experimentRemaining = max(0, self.experimentRemaining - 1)
+                if self.experimentRemaining == 0 {
+                    self.note("实验窗口 60 秒到点，自动摘除")
+                    self.stop(userInitiated: true)
+                    return
+                }
+            }
         }
     }
 
@@ -328,11 +349,12 @@ final class InjectionModel: NSObject, ObservableObject {
     /// 没有它，App 一进后台就被挂起，iAP2 链路随之断掉，宿主永远不会来订阅。
     private let keepAlive = CLLocationManager()
     private var keepAliveReady = false
-    private var keepAliveSession: CLBackgroundActivitySession?
-    private var keepAliveAskedAlways = false
     private var escalationTask: Task<Void, Never>?
     private var escalationReconnected = false
     private var lastFixKey = ""
+    /// 单次实验窗口：到点自动摘除，绝不把定位消费者留在手机里。
+    private var experimentTask: Task<Void, Never>?
+    @Published private(set) var experimentRemaining = 0
 
     private var isForeground: Bool {
         UIApplication.shared.applicationState == .active
@@ -362,32 +384,20 @@ final class InjectionModel: NSObject, ObservableObject {
             AccessoryHandle.trace("keepalive: 未获授权（\(status.rawValue)），等用户允许")
             return
         }
-        if status == .authorizedWhenInUse, !keepAliveAskedAlways, isForeground {
-            keepAliveAskedAlways = true
-            keepAlive.requestAlwaysAuthorization()
-        }
-        if keepAlive.accuracyAuthorization == .reducedAccuracy, isForeground {
-            keepAlive.requestTemporaryFullAccuracyAuthorization(withPurposeKey: "Navigation")
-        }
-
+        // 只要 WhenInUse：不再申请 Always、不再申请临时全精度、不开后台定位。
+        // 目的很简单——实验最多 60 秒且全程前台，绝不在用户手机里留一个长期定位消费者。
         keepAliveReady = true
         keepAlive.delegate = self
         keepAlive.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        keepAlive.allowsBackgroundLocationUpdates = true
         keepAlive.pausesLocationUpdatesAutomatically = false
-        keepAlive.showsBackgroundLocationIndicator = true
         keepAlive.activityType = .otherNavigation
         if let last = keepAlive.location {
             AccessoryHandle.trace("keepalive: 收到过定位 fix，来源=\(last.sourceInformation?.isProducedByAccessory == true ? "配件" : "内部")，精度=\(last.horizontalAccuracy)")
         }
-        // 后台活动会话要在 startUpdatingLocation 之前建好；但系统只认可"在活跃状态下创建"的会话，
-        // 所以首次创建要求前台，之后靠 stopKeepAlive 只在前后台可用的时机作废。
-        if keepAliveSession == nil, isForeground {
-            keepAliveSession = CLBackgroundActivitySession()
-        }
+        // 不做后台活动会话：整个实验限定在前台 60 秒内完成。
         // startUpdatingLocation 本身幂等，不需要自己维护"是否在更新"的镜像标志。
         keepAlive.startUpdatingLocation()
-        AccessoryHandle.trace("keepalive: 导航级订阅已开启（授权 \(status.rawValue)，精度档 \(keepAlive.accuracyAuthorization == .fullAccuracy ? "full" : "reduced")，后台会话 \(keepAliveSession != nil)）")
+        AccessoryHandle.trace("keepalive: 前台导航级订阅已开启（授权 \(status.rawValue)，精度档 \(keepAlive.accuracyAuthorization == .fullAccuracy ? "full" : "reduced")）")
     }
 
     /// 第一级：只改精度档再重订，不 stop——停更新会让系统认为消费者归零，可能换来"停止定位"。
@@ -402,16 +412,10 @@ final class InjectionModel: NSObject, ObservableObject {
         }
     }
 
-    /// 第二级：硬脉冲（停更新 + 作废后台会话 + 重新开始），强制系统重估供应方。
+    /// 第二级：硬脉冲（停更新 + 重新开始），强制系统重估供应方。只在前台做。
     private func pulseKeepAlive() {
         guard keepAliveReady else { return }
         keepAlive.stopUpdatingLocation()
-        // 后台会话只能在前后台都可用的情况下重建；一旦在后台作废就再也拿不回来，
-        // 所以只有前台才做"作废 + 重建"，后台只重启更新。
-        if isForeground {
-            keepAliveSession?.invalidate()
-            keepAliveSession = nil
-        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self, self.keepAliveReady else { return }
             self.configureKeepAlive()
@@ -432,13 +436,7 @@ final class InjectionModel: NSObject, ObservableObject {
         escalationReconnected = false
         keepAliveReady = false
         keepAlive.stopUpdatingLocation()
-        // 后台里作废会话等于永久失去后台执行资格（系统不允许后台新建），只在前台作废。
-        if isForeground {
-            keepAliveSession?.invalidate()
-            keepAliveSession = nil
-        }
         keepAlive.delegate = nil
-        keepAliveAskedAlways = false
         lastFixKey = ""
     }
 
@@ -591,6 +589,9 @@ final class InjectionModel: NSObject, ObservableObject {
         generationToken.value = generation
         ticker?.cancel()
         ticker = nil
+        experimentTask?.cancel()
+        experimentTask = nil
+        experimentRemaining = 0
         setScreenAwake(false)
         // 只有用户主动停止才关掉定位订阅；自动重挂期间必须继续维持消费者身份。
         if userInitiated { stopKeepAlive() }

@@ -24,10 +24,7 @@ struct ContentView: View {
             panel
         }
         .ignoresSafeArea(edges: .top)
-        // 打开就自动挂载：这是单用途工具，少一次点击就少一次来回。
-        .task {
-            if !model.running, !model.attaching { await model.start() }
-        }
+        // 不再自动挂载：一次实验就是一次 60 秒的定位消费者，必须由人按下才开始。
         // 进后台时系统会自己把常亮关掉，回前台必须补回来，否则一锁屏链路就断。
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -133,7 +130,10 @@ struct ContentView: View {
                 Button {
                     Task { await model.start() }
                 } label: {
-                    Label(model.running ? "运行中" : "挂载并开始", systemImage: "location.fill")
+                    Label(model.running
+                          ? (model.experimentRemaining > 0 ? "实验 \(model.experimentRemaining)s" : "运行中")
+                          : "实验 60 秒",
+                          systemImage: "location.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
