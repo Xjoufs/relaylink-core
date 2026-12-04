@@ -74,6 +74,8 @@ targets:
           - audio
         NSLocationWhenInUseUsageDescription: 用于对比注入的定位流与系统真实定位。
         NSLocationAlwaysAndWhenInUseUsageDescription: 后台保持定位订阅，用于对比注入的定位流与系统真实定位。
+        NSLocationTemporaryUsageDescriptionDictionary:
+          Navigation: 需要全精度定位以复现导航级订阅。
         UILaunchScreen: {}
 
   RelayLinkTests:
