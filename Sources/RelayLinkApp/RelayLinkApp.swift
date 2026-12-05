@@ -313,7 +313,7 @@ final class InjectionModel: NSObject, ObservableObject {
     /// 这不是"省电"选项——是一个 60 秒的硬上限：定位消费者不会在你手机里过夜。
     private func startExperimentWindow() {
         experimentTask?.cancel()
-        experimentRemaining = 60
+        experimentRemaining = 150
         let myGeneration = generation
         experimentTask = Task { @MainActor [weak self] in
             while true {
@@ -720,15 +720,17 @@ final class InjectionModel: NSObject, ObservableObject {
         case .beginPositionFeed:
             let start = origin.latitude == 0 && origin.longitude == 0 ? target : origin
             let total = Self.meters(from: start, to: target)
-            if total > driftStepMeters {
+            if total > 15_000 {
+                // 超出宿主容忍范围：只能逐拍逼近，否则必然被撤销订阅。
                 drifting = true
                 currentDrift = start
                 director.mode = .injecting(start)
-                note("开始合成定位流（起点 \(String(format: "%.5f,%.5f", start.latitude, start.longitude))，距目标 \(Int(total)) 米，每拍推进 \(Int(driftStepMeters)) 米）")
+                note("目标距本机 \(Int(total)) 米，超出 15 km；从起点逐拍逼近，每拍 \(Int(driftStepMeters)) 米")
             } else {
+                // 15 km 内直接落到目标点（与参考实现一致：不做漂移）。
                 drifting = false
                 director.mode = .injecting(target)
-                note("开始合成定位流")
+                note("开始合成定位流：直接落到目标 \(String(format: "%.5f,%.5f", target.latitude, target.longitude))（距本机 \(Int(total)) 米）")
             }
             return nil
         case .suspendPositionFeed:
