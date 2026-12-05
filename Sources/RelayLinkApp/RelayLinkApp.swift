@@ -682,7 +682,7 @@ final class InjectionModel: NSObject, ObservableObject {
                 drifting = false
                 currentDrift = target
             } else {
-                currentDrift = Self.step(from: currentDrift, to: target, meters: driftStepMeters)
+                currentDrift = Self.step(from: currentDrift, to: target, distance: driftStepMeters)
             }
             director.mode = .injecting(currentDrift)
         }
@@ -701,10 +701,10 @@ final class InjectionModel: NSObject, ObservableObject {
     }
 
     /// 沿大圆方向推进一步，返回新的位置。
-    static func step(from a: Position, to b: Position, meters: Double) -> Position {
-        let total = meters(from: a, to: b)
+    static func step(from a: Position, to b: Position, distance: Double) -> Position {
+        let total = Self.meters(from: a, to: b)
         guard total > 1 else { return b }
-        let ratio = meters / total
+        let ratio = distance / total
         return Position(latitude: a.latitude + (b.latitude - a.latitude) * ratio,
                         longitude: a.longitude + (b.longitude - a.longitude) * ratio,
                         altitude: a.altitude + (b.altitude - a.altitude) * ratio)
