@@ -69,6 +69,8 @@ targets:
       path: Sources/RelayLinkApp/Info.plist
       properties:
         CFBundleDisplayName: RelayLink
+        UIBackgroundModes:
+          - audio
         NSLocationWhenInUseUsageDescription: 前台 60 秒实验内对比注入的定位流与系统真实定位。
         UILaunchScreen: {}
 

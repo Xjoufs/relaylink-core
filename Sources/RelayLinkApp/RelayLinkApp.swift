@@ -466,6 +466,7 @@ final class InjectionModel: NSObject, ObservableObject {
     }
 
     func stop(userInitiated: Bool = false) {
+        BackgroundAudioKeepAlive.shared.stop { [weak self] line in self?.note(line) }
         if userInitiated { reattachRounds = 0 }
         // 新会话不能继承上一轮挂起的订阅请求：否则一进 ready 就伪造宿主订阅、直接开流，
         // 而 phase 一旦是 streaming，ready 的超时兜底就再也不会触发。
@@ -631,6 +632,9 @@ final class InjectionModel: NSObject, ObservableObject {
             // 成功进到 ready/streaming 就把失败计数清掉，否则历史失败会累加成"一失败就停"。
             if session.phase == .ready {
                 note("已认证；请打开地图点定位，让系统向本配件要坐标")
+                // 一认证通过就要活下来：用户切到地图的瞬间本 App 会进后台，
+                // 没有音频保活会被挂起，定位流立刻断，宿主就把蓝点收回去。
+                BackgroundAudioKeepAlive.shared.start { [weak self] line in self?.note(line) }
             }
         if session.phase == .streaming { readyIdleNoted = false }
             if session.phase == .ready || session.phase == .streaming { authFailures = 0 }
