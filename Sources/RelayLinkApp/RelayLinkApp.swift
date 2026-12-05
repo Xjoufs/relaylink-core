@@ -309,19 +309,28 @@ final class InjectionModel: NSObject, ObservableObject {
         }
     }
 
-    /// 单次实验窗口：从挂载成功起最多 60 秒，到点自动摘除。
-    /// 这不是"省电"选项——是一个 60 秒的硬上限：定位消费者不会在你手机里过夜。
+    /// 单次实验窗口：从挂载成功起最多 150 秒，到点自动摘除。
+    /// 这不是"省电"选项——是一个硬上限：定位消费者不会在你手机里过夜。
+    /// 150 秒是因为"切到地图点定位"这段人工操作要花几十秒，60 秒会被吃掉大半。
     private func startExperimentWindow() {
+        // 重挂会再次调用 start()：同一轮实验不能因为重挂就把窗口重置成满额，
+        // 否则 5 次重挂最坏能拖到十几分钟，与"绝不过夜"的初衷相反。
+        if experimentDeadline == nil {
+            experimentDeadline = Date().addingTimeInterval(TimeInterval(experimentWindowSeconds))
+        }
+        guard let deadline = experimentDeadline else { return }
         experimentTask?.cancel()
-        experimentRemaining = 150
+        experimentRemaining = max(0, Int(deadline.timeIntervalSinceNow.rounded(.up)))
         let myGeneration = generation
         experimentTask = Task { @MainActor [weak self] in
             while true {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, !Task.isCancelled, self.generation == myGeneration, self.running else { return }
-                self.experimentRemaining = max(0, self.experimentRemaining - 1)
-                if self.experimentRemaining == 0 {
-                    self.note("实验窗口 60 秒到点，自动摘除")
+                // 按死线算，而不是"每秒减一"：后台被挂起时 sleep 会跳拍，计数会落后于墙钟。
+                let left = max(0, Int(deadline.timeIntervalSinceNow.rounded(.up)))
+                self.experimentRemaining = left
+                if left == 0 {
+                    self.note("实验窗口 \(self.experimentWindowSeconds) 秒到点，自动摘除")
                     self.stop(userInitiated: true)
                     return
                 }
@@ -361,7 +370,19 @@ final class InjectionModel: NSObject, ObservableObject {
         }
     }
 
-    /// 单次实验窗口：从挂载成功起最多 60 秒，到点自动摘除，绝不把配件留在手机里。
+    /// 记录前后台相位切换：定位流突然断掉时，这是第一嫌疑，必须留时间戳。
+    /// 前后台切换是"流突然停掉"的第一嫌疑，必须留证据。
+    func noteScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .active: note("前后台：进入前台")
+        case .inactive: note("前后台：inactive")
+        case .background: note("前后台：进入后台")
+        @unknown default: note("前后台：未知状态")
+        }
+    }
+
+    private let experimentWindowSeconds = 150
+    private var experimentDeadline: Date?
     private var experimentTask: Task<Void, Never>?
     @Published private(set) var experimentRemaining = 0
 
@@ -466,7 +487,9 @@ final class InjectionModel: NSObject, ObservableObject {
     }
 
     func stop(userInitiated: Bool = false) {
-        BackgroundAudioKeepAlive.shared.stop { [weak self] line in self?.note(line) }
+        // 自动重挂（userInitiated == false）只是换端点，必须把后台保活留着：
+        // 后台里把它停掉，app 可能在 1.2 秒的重挂间隙被系统挂起，再也起不来。
+        if userInitiated { BackgroundAudioKeepAlive.shared.stop() }
         if userInitiated { reattachRounds = 0 }
         // 新会话不能继承上一轮挂起的订阅请求：否则一进 ready 就伪造宿主订阅、直接开流，
         // 而 phase 一旦是 streaming，ready 的超时兜底就再也不会触发。
@@ -478,6 +501,7 @@ final class InjectionModel: NSObject, ObservableObject {
         ticker = nil
         experimentTask?.cancel()
         experimentTask = nil
+        experimentDeadline = nil
         experimentRemaining = 0
         setScreenAwake(false)
         reattachScheduled = false

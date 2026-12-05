@@ -27,8 +27,8 @@ struct ContentView: View {
         // 不再自动挂载：一次实验就是一次 60 秒的定位消费者，必须由人按下才开始。
         // 进后台时系统会自己把常亮关掉，回前台必须补回来，否则一锁屏链路就断。
         .onChange(of: scenePhase) { _, phase in
+            model.noteScenePhase(phase)
             if phase == .active {
-                
                 model.rearmScreenAwake()
             }
         }
