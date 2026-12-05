@@ -117,8 +117,8 @@ final class InjectionModel: NSObject, ObservableObject {
     @Published private(set) var phase: String = "dormant"
     @Published private(set) var lines: [String] = []
 
-    /// 注入目标。地图上点一下就能改；没选过时用上海兜底，免得流程缺参数。
-    @Published var target = Position(latitude: 31.230_400, longitude: 121.473_700, altitude: 12.0)
+    /// 注入目标。地图上点一下就能改；默认中山大学（距本机真实位置约 11.4 km，在 15 km 判据内）。
+    @Published var target = Position(latitude: 23.099_353, longitude: 113.292_631, altitude: 12.0)
 
     func setTarget(_ coordinate: CLLocationCoordinate2D, label: String? = nil) {
         let next = Position(latitude: coordinate.latitude, longitude: coordinate.longitude, altitude: 12.0)
@@ -130,7 +130,7 @@ final class InjectionModel: NSObject, ObservableObject {
         }
     }
 
-    @Published var placeName: String = "上海（默认）"
+    @Published var placeName: String = "中山大学（默认）"
 
     /// 起点默认读偏好（originLat/originLon）；没配过就直接从目标点开始，不做漂移。
     override init() {
@@ -147,7 +147,7 @@ final class InjectionModel: NSObject, ObservableObject {
     /// 所以先从这里的起点出发，每拍推进 driftStepMeters。
     @Published var origin = Position(latitude: 0, longitude: 0, altitude: 0)
     private var drifting = false
-    private var driftStepMeters: Double = 8_000
+    private var driftStepMeters: Double = 4_000
 
     private var session = Session()
     private var director = Director(mode: .passive)
