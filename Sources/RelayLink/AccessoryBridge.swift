@@ -395,51 +395,11 @@ public final class VirtualAccessory {
                             onTrace?("props=\(props.prefix(300))")
                             onTrace?("accessory=\(connectionInfo.prefix(300))")
                             RLXLaunchServer(client)
-                            // 端点建好了还不够：宿主会先来问"这是个什么配件"，
-                            // 之前 accessoryInfo 全是 <null>，于是没人跟我们说话。
-                            // 连接级的配件信息才是"这是个什么配件"的正本：
-                            // 端点级的 accessory 读回全是 <null>，说明写错了层。
-                            let connectionInfoDict: NSDictionary = [
-                                "Name": "RelayLink Lab",
-                                "Model": "RL-1",
-                                "Manufacturer": "RelayLink",
-                                "SerialNumber": "RL-LOCAL-001",
-                                "AccessoryDeviceUID": connectionIdentifier,
-                                "AccessoryPlatformID": "RelayLink",
-                                "DeviceCompatibility": "1.0",
-                                "FirmwareVersionActive": "1.0",
-                                "FirmwareVersionPending": "1.0",
-                                "HardwareVersion": "1.0",
-                            ]
-                            // 连接级写入只有两条有实测编码证据的路：addToDictionaryProperty 与
-                            // setProperty。setAccessoryInfo:forConnectionWithUUID: 在本机方法表里
-                            // 根本不存在（只有 forEndpoint 版本），所以不再尝试它。
-                            let writeAccepted = RLXAddConnectionDictionaryProperty(client, "AccessoryInfo", connectionInfoDict, handle)
-                            onTrace?("addToDictionaryProperty(AccessoryInfo) -> \(writeAccepted ? 1 : 0)（返回值不判成败）")
-                            for (key, value) in connectionInfoDict {
-                                guard let key = key as? String, let value = value as? String else { continue }
-                                _ = RLXSetConnectionProperty(client, key, value, handle)
-                            }
-                            // 成败一律看回读：这两个调用的返回值不携带成败信息。
-                            let infoAfter = (RLXConnectionProperties(client, handle) ?? "nil").prefix(300)
-                            onTrace?("conn properties=\(infoAfter)")
-                            let accessoryInfo: NSDictionary = [
-                                "Name": "RelayLink Lab",
-                                "Model": "RL-1",
-                                "Manufacturer": "RelayLink",
-                                "SerialNumber": "RL-LOCAL-001",
-                                "FirmwareVersion": "1.0",
-                                "HardwareVersion": "1.0",
-                                "PPID": ["RelayLink Lab", "RL-1", "RelayLink"],
-                            ]
-                            // setAccessoryInfo 直接拒收（false）说明 dict 形状不对或时机不对，
-                            // 那就把同族的写入口一个个试过去，每个都留痕。
-                            onTrace?("setAccessoryInfo(dict) -> \(RLXSetAccessoryInfo(client, accessoryInfo, effectiveKey))")
-                            onTrace?("setProperties(dict) -> \(RLXSetEndpointProperties(client, accessoryInfo, effectiveKey))")
-                            for key in ["Name", "Model", "Manufacturer", "SerialNumber"] {
-                                let value = (accessoryInfo[key] as? String) ?? ""
-                                onTrace?("setProperty(\(key)) -> \(RLXSetEndpointProperty(client, key, value, effectiveKey))")
-                            }
+                            // 2026-12-05：不再写任何连接级/端点级配件信息。
+                            // Maps 崩溃原文 -[__NSArrayI isEqualToString:] 发生在
+                            // __convertIAPAccessoryToEAAccessory，说明写进去的字典里有该为字符串
+                            // 却放了数组的键（此处原先的 PPID 就是数组）。参照实现从不写这些属性，
+                            // 配件身份只由 0x1D01 识别信息描述。
                             onTrace?("endpoint accessory=\((RLXAccessoryInfoForEndpoint(client, effectiveKey) ?? "nil").prefix(200))")
                             onTrace?("endpoint props=\((RLXEndpointProperties(client, effectiveKey) ?? "nil").prefix(300))")
                             // 只读不写：把 Swift 闭包装进 NSDictionary 传给 ObjC 会把进程打死
