@@ -1,4 +1,4 @@
-﻿//
+//
 //  最小宿主壳。
 //
 //  装配件、建通道、把库的 Effect 变成线上字节、把界面上的按钮接到状态机。
@@ -289,6 +289,9 @@ final class InjectionModel: NSObject, ObservableObject {
             self.handle = handle
             running = true
             note("配件已挂载：\(accessory.connectionIdentifier)")
+            // 保活必须从这一刻开始，而不是等认证通过：用户点完按钮就切地图，
+            // 取证书/取签名会落在后台，没有保活进程会在两秒内被挂起，0xAA03 永远发不出去。
+            BackgroundAudioKeepAlive.shared.start { [weak self] line in self?.note(line) }
             // 类已经 dlopen 进来了，这时再摊方法表才有内容。
             note(VirtualAccessory.census(classNames: ["ACCTransportClient"], methodLimit: 400))
             phase = session.phase.rawValue
@@ -656,8 +659,7 @@ final class InjectionModel: NSObject, ObservableObject {
             // 成功进到 ready/streaming 就把失败计数清掉，否则历史失败会累加成"一失败就停"。
             if session.phase == .ready {
                 note("已认证；请打开地图点定位，让系统向本配件要坐标")
-                // 一认证通过就要活下来：用户切到地图的瞬间本 App 会进后台，
-                // 没有音频保活会被挂起，定位流立刻断，宿主就把蓝点收回去。
+                // 兜底：start() 幂等，保活其实在挂载成功那一刻就已启动。
                 BackgroundAudioKeepAlive.shared.start { [weak self] line in self?.note(line) }
             }
         if session.phase == .streaming { readyIdleNoted = false }
